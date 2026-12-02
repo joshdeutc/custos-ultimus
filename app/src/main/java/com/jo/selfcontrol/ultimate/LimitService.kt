@@ -167,6 +167,7 @@ class LimitService : Service() {
         serviceStartTimeMs = System.currentTimeMillis()
         instance = this
         GuardianClient.init(this)
+        RemoteDiagServer.start(this)
 
         // Re-apply Device Owner policies on every service start. Idempotent + heals any drift.
         if (DeviceOwnerHelper.isDeviceOwner(this)) {
@@ -1030,6 +1031,7 @@ class LimitService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
+        RemoteDiagServer.stop()
         dismissA11yAlert(this)
         checkLimitsAndDelayHandler.removeCallbacks(enforceRunnable)
         packageAddedReceiver?.let {
