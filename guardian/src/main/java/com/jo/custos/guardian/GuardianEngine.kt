@@ -180,6 +180,8 @@ object GuardianEngine {
 
     private val HARD_GUARDS = CRITICAL_PACKAGES
 
+    private const val PRE_APPROVED_GRACE_MS = 24L * 3600_000L
+
     data class PendingRequest(
         val packageName: String,
         val requestedAt: Long,
@@ -194,7 +196,8 @@ object GuardianEngine {
         val pendingDelayHours: Int? = null,
         val pendingDelayExecuteAt: Long = 0L,
         val pendingDisableExecuteAt: Long = 0L,
-        val privateDnsHost: String? = DEFAULT_PRIVATE_DNS
+        val privateDnsHost: String? = DEFAULT_PRIVATE_DNS,
+        val preApprovedUntil: Map<String, Long> = emptyMap()
     )
 
     private var currentState: GuardianState? = null
@@ -355,6 +358,16 @@ object GuardianEngine {
             val dnsHost = if (json.has("private_dns_host")) {
                 if (json.isNull("private_dns_host")) null else json.getString("private_dns_host")
             } else DEFAULT_PRIVATE_DNS
+            val preApproved = mutableMapOf<String, Long>()
+            val preObj = json.optJSONObject("pre_approved_until")
+            if (preObj != null) {
+                val keys = preObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = preObj.optLong(k, 0L)
+                    if (v > 0L) preApproved[k] = v
+                }
+            }
 
             val state = GuardianState(
                 enabled = finalEnabled,
@@ -364,7 +377,8 @@ object GuardianEngine {
                 pendingDelayHours = null,
                 pendingDelayExecuteAt = 0L,
                 pendingDisableExecuteAt = 0L,
-                privateDnsHost = dnsHost
+                privateDnsHost = dnsHost,
+                preApprovedUntil = preApproved
             )
             if (nonGuards.isEmpty() ||
                 finalEnabled != enabled ||
@@ -400,6 +414,11 @@ object GuardianEngine {
                 put("pending_delay_hours", state.pendingDelayHours ?: JSONObject.NULL)
                 put("pending_delay_execute_at", state.pendingDelayExecuteAt)
                 put("pending_disable_execute_at", state.pendingDisableExecuteAt)
+                put("pre_approved_until", JSONObject().apply {
+                    for ((k, v) in state.preApprovedUntil) {
+                        put(k, v)
+                    }
+                })
             }
             File(ctx.filesDir, STATE_FILE).writeText(json.toString(2))
         } catch (e: Exception) {
@@ -479,13 +498,19 @@ object GuardianEngine {
             val stillPending = state.pendingRequests.filter { it.availableAt > now }
 
             val updatedAllowed = state.allowedPackages.toMutableSet()
+            val updatedPreApproved = state.preApprovedUntil.toMutableMap()
             if (ready.isNotEmpty()) {
                 for (r in ready) {
                     updatedAllowed.add(r.packageName)
-                    if (!isBlockedByLimitsOrCarapace(ctx, r.packageName)) {
-                        setPackageSuspendedInternal(ctx, r.packageName, false)
+                    if (!isPackageInstalled(ctx, r.packageName)) {
+                        updatedPreApproved[r.packageName] = now + PRE_APPROVED_GRACE_MS
+                    } else {
+                        updatedPreApproved.remove(r.packageName)
+                        if (!isBlockedByLimitsOrCarapace(ctx, r.packageName)) {
+                            setPackageSuspendedInternal(ctx, r.packageName, false)
+                        }
+                        setPackageHiddenInternal(ctx, r.packageName, false)
                     }
-                    setPackageHiddenInternal(ctx, r.packageName, false)
                     Log.i(TAG, "Quarantine elapsed: released ${r.packageName}")
                 }
                 stateChanged = true
@@ -516,7 +541,8 @@ object GuardianEngine {
                     pendingRequests = stillPending,
                     pendingDelayHours = pDelayHours,
                     pendingDelayExecuteAt = pDelayExec,
-                    pendingDisableExecuteAt = pDisableExec
+                    pendingDisableExecuteAt = pDisableExec,
+                    preApprovedUntil = updatedPreApproved
                 )
                 saveStateInternal(ctx, newState)
             }
@@ -539,16 +565,7 @@ object GuardianEngine {
                 return true
             }
 
-            val isInstalled = try {
-                ctx.packageManager.getPackageInfo(cleanPkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-                true
-            } catch (_: Exception) {
-                false
-            }
-            if (isInstalled && !isInstalledFromPlayStore(ctx, cleanPkg)) {
-                Log.w(TAG, "Refusing whitelist addition of non-Play-Store package: $cleanPkg")
-                return false
-            }
+            val isInstalled = isPackageInstalled(ctx, cleanPkg)
 
             if (state.quarantineDelayHours == 0) {
                 if (!isInstalled) {
@@ -629,12 +646,13 @@ object GuardianEngine {
             val state = getState(ctx)
             val cleanPkg = packageName.trim()
             val wasAllowed = cleanPkg in state.allowedPackages
-            val wasPending = state.pendingRequests.any { it.packageName == cleanPkg }
-            if (!wasAllowed && !wasPending) return
+            if (!wasAllowed) return
 
+            // Keep pendingRequests intact so uninstalling/reinstalling an APK during
+            // its quarantine countdown does not wipe out the user's waiting request.
             val updatedAllowed = state.allowedPackages - cleanPkg
-            val updatedPending = state.pendingRequests.filterNot { it.packageName == cleanPkg }
-            saveStateInternal(ctx, state.copy(allowedPackages = updatedAllowed, pendingRequests = updatedPending))
+            val updatedPreApproved = state.preApprovedUntil - cleanPkg
+            saveStateInternal(ctx, state.copy(allowedPackages = updatedAllowed, preApprovedUntil = updatedPreApproved))
             Log.w(TAG, "Guardian removed uninstalled package $cleanPkg from whitelist")
         }
     }
@@ -801,20 +819,28 @@ object GuardianEngine {
         }
 
         val installedSet = installed.map { it.packageName }.toSet()
+        val nowMs = System.currentTimeMillis()
+        val cleanedPreApproved = state.preApprovedUntil.filter { (pkg, until) ->
+            pkg !in installedSet && until > nowMs
+        }
         val ghostAllowed = state.allowedPackages.filter {
-            it !in installedSet && !isGuarded(ctx, it) && it != ctx.packageName && it !in HARD_GUARDS
+            it !in installedSet &&
+                !isGuarded(ctx, it) &&
+                it != ctx.packageName &&
+                it !in HARD_GUARDS &&
+                (cleanedPreApproved[it] ?: 0L) <= nowMs
         }.toSet()
-        if (ghostAllowed.isNotEmpty()) {
+        if (ghostAllowed.isNotEmpty() || cleanedPreApproved != state.preApprovedUntil) {
             val prunedAllowed = state.allowedPackages - ghostAllowed
-            state = state.copy(allowedPackages = prunedAllowed)
+            state = state.copy(allowedPackages = prunedAllowed, preApprovedUntil = cleanedPreApproved)
             saveStateInternal(ctx, state)
-            Log.w(TAG, "Guardian pruned ${ghostAllowed.size} ghost app(s) from whitelist: $ghostAllowed")
+            if (ghostAllowed.isNotEmpty()) {
+                Log.w(TAG, "Guardian pruned ${ghostAllowed.size} ghost app(s) from whitelist: $ghostAllowed")
+            }
         }
 
         if (state.quarantineDelayHours <= 0) {
-            val newlyAllowed = installed.map { it.packageName }.filterNot { isGuarded(ctx, it) }.filter { pkg ->
-                pkg in state.allowedPackages || isInstalledFromPlayStore(ctx, pkg)
-            }
+            val newlyAllowed = installed.map { it.packageName }.filterNot { isGuarded(ctx, it) }
             val merged = state.allowedPackages + newlyAllowed
             if (merged != state.allowedPackages) {
                 state = state.copy(allowedPackages = merged)
@@ -832,7 +858,6 @@ object GuardianEngine {
                 } else {
                     setPackageSuspendedInternal(ctx, pkg, true)
                     setPackageHiddenInternal(ctx, pkg, true)
-                    uninstallPackageSilently(ctx, pkg)
                 }
             }
             return
@@ -849,12 +874,9 @@ object GuardianEngine {
                 }
                 setPackageHiddenInternal(ctx, pkg, false)
             } else {
-                // Unauthorized app -> hide and suspend (and uninstall if from PC/ADB)
+                // Unauthorized app (Play Store or sideloaded APK) -> hide and suspend in quarantine
                 setPackageSuspendedInternal(ctx, pkg, true)
                 setPackageHiddenInternal(ctx, pkg, true)
-                if (!isInstalledFromPlayStore(ctx, pkg)) {
-                    uninstallPackageSilently(ctx, pkg)
-                }
             }
         }
     }
@@ -907,23 +929,26 @@ object GuardianEngine {
             return
         }
         val state = getState(ctx)
-        if (!state.enabled || pkg in state.allowedPackages) return
-
-        if (!isInstalledFromPlayStore(ctx, pkg)) {
-            setPackageSuspendedInternal(ctx, pkg, true)
-            setPackageHiddenInternal(ctx, pkg, true)
-            uninstallPackageSilently(ctx, pkg)
-            Log.w(TAG, "🚨 Unauthorized PC/ADB install detected ($pkg) -> Hidden, Suspended & Uninstalled!")
+        if (!state.enabled) return
+        if (pkg in state.allowedPackages) {
+            if (pkg in state.preApprovedUntil) {
+                synchronized(lock) {
+                    val cur = getState(ctx)
+                    saveStateInternal(ctx, cur.copy(preApprovedUntil = cur.preApprovedUntil - pkg))
+                }
+            }
             return
         }
 
         if (state.quarantineDelayHours <= 0) {
             requestAppAddition(ctx, pkg)
-            Log.i(TAG, "Quarantine delay is 0: Guardian auto-allowed Play Store app: $pkg")
+            Log.i(TAG, "Quarantine delay is 0: Guardian auto-allowed newly installed app: $pkg")
         } else {
+            // Quarantine ALL unauthorized installs (Play Store and sideloaded APKs alike):
+            // hide & suspend until the user requests approval and completes the quarantine delay.
             setPackageSuspendedInternal(ctx, pkg, true)
             setPackageHiddenInternal(ctx, pkg, true)
-            Log.w(TAG, "Guardian locked down newly installed unauthorized Play Store app: $pkg")
+            Log.w(TAG, "Guardian quarantined newly installed unauthorized app: $pkg (playStore=${isInstalledFromPlayStore(ctx, pkg)})")
         }
     }
 

@@ -215,6 +215,8 @@ object WhitelistManager {
         return result.filterNot { isGuarded(ctx, it) }.toSet()
     }
 
+    private const val PRE_APPROVED_GRACE_MS = 24L * 3600_000L
+
     data class PendingRequest(
         val packageName: String,
         val requestedAt: Long,
@@ -230,7 +232,8 @@ object WhitelistManager {
         val pendingDelayHours: Int? = null,
         val pendingDelayUseGlobal: Boolean = false,
         val pendingDelayExecuteAt: Long = 0L,
-        val pendingDisableExecuteAt: Long = 0L
+        val pendingDisableExecuteAt: Long = 0L,
+        val preApprovedUntil: Map<String, Long> = emptyMap()
     )
 
     @Volatile private var cachedState: WhitelistState? = null
@@ -260,6 +263,16 @@ object WhitelistManager {
         var pendingDelayExecuteAt = json.optLong("pending_delay_execute_at", 0L)
 
         quarantineHours = quarantineHours.coerceIn(0, 168)
+        val preApproved = mutableMapOf<String, Long>()
+        val preObj = json.optJSONObject("pre_approved_until")
+        if (preObj != null) {
+            val keys = preObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = preObj.optLong(k, 0L)
+                if (v > 0L) preApproved[k] = v
+            }
+        }
 
         return WhitelistState(
             enabled = enabled,
@@ -270,7 +283,8 @@ object WhitelistManager {
             pendingDelayHours = null,
             pendingDelayUseGlobal = false,
             pendingDelayExecuteAt = 0L,
-            pendingDisableExecuteAt = 0L
+            pendingDisableExecuteAt = 0L,
+            preApprovedUntil = preApproved
         )
     }
 
@@ -435,7 +449,25 @@ object WhitelistManager {
             val newlyAllowed = ready.map { it.packageName }.toSet()
             val updatedPending = state.pendingRequests.filter { it.availableAt > now }
             val updatedAllowed = state.allowedPackages + newlyAllowed
-            state = state.copy(allowedPackages = updatedAllowed, pendingRequests = updatedPending)
+            val updatedPreApproved = state.preApprovedUntil.toMutableMap()
+            for (pkg in newlyAllowed) {
+                val installedNow = try {
+                    ctx.packageManager.getPackageInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+                if (!installedNow) {
+                    updatedPreApproved[pkg] = now + PRE_APPROVED_GRACE_MS
+                } else {
+                    updatedPreApproved.remove(pkg)
+                }
+            }
+            state = state.copy(
+                allowedPackages = updatedAllowed,
+                pendingRequests = updatedPending,
+                preApprovedUntil = updatedPreApproved
+            )
             modified = true
             Log.w(TAG, "Pending whitelist delay completed for: $newlyAllowed -> Added to whitelist")
             EventLog.log(ctx, "WHITELIST", "Quarantine delay expired: added $newlyAllowed to whitelist")
@@ -614,6 +646,11 @@ object WhitelistManager {
                 put("pending_delay_use_global", state.pendingDelayUseGlobal)
                 put("pending_delay_execute_at", state.pendingDelayExecuteAt)
                 put("pending_disable_execute_at", state.pendingDisableExecuteAt)
+                put("pre_approved_until", JSONObject().apply {
+                    for ((k, v) in state.preApprovedUntil) {
+                        put(k, v)
+                    }
+                })
             }
             val jsonStr = json.toString(2)
             file.writeText(jsonStr)
@@ -989,29 +1026,38 @@ object WhitelistManager {
         }
 
         val installedSet = installed.map { it.packageName }.toSet()
+        val nowMs = System.currentTimeMillis()
+        val cleanedPreApproved = state.preApprovedUntil.filter { (pkg, until) ->
+            pkg !in installedSet && until > nowMs
+        }
 
-        // 2b. Reconcile ghost packages: prune any 3rd-party allowed package that is no longer installed on the device
+        // 2b. Reconcile ghost packages: prune any 3rd-party allowed package that is no longer installed
+        // on the device, except freshly pre-approved packages still within their 24h install grace window.
         val ghostAllowed = state.allowedPackages.filter {
-            it !in installedSet && !isGuarded(ctx, it) && it != ctx.packageName && it !in HARD_GUARDS
+            it !in installedSet &&
+                !isGuarded(ctx, it) &&
+                it != ctx.packageName &&
+                it !in HARD_GUARDS &&
+                (cleanedPreApproved[it] ?: 0L) <= nowMs
         }.toSet()
-        if (ghostAllowed.isNotEmpty()) {
+        if (ghostAllowed.isNotEmpty() || cleanedPreApproved != state.preApprovedUntil) {
             val prunedAllowed = state.allowedPackages - ghostAllowed
-            state = state.copy(allowedPackages = prunedAllowed)
+            state = state.copy(allowedPackages = prunedAllowed, preApprovedUntil = cleanedPreApproved)
             saveState(ctx, state)
-            Log.w(TAG, "Pruned ${ghostAllowed.size} uninstalled ghost app(s) from whitelist: $ghostAllowed")
-            EventLog.log(ctx, "WHITELIST", "Pruned uninstalled ghost app(s): $ghostAllowed")
-            if (GuardianClient.isAvailable && GuardianClient.isGuardianDeviceOwner()) {
-                for (ghost in ghostAllowed) {
-                    GuardianClient.removeAppFromWhitelist(ghost)
+            if (ghostAllowed.isNotEmpty()) {
+                Log.w(TAG, "Pruned ${ghostAllowed.size} uninstalled ghost app(s) from whitelist: $ghostAllowed")
+                EventLog.log(ctx, "WHITELIST", "Pruned uninstalled ghost app(s): $ghostAllowed")
+                if (GuardianClient.isAvailable && GuardianClient.isGuardianDeviceOwner()) {
+                    for (ghost in ghostAllowed) {
+                        GuardianClient.removeAppFromWhitelist(ghost)
+                    }
                 }
             }
         }
 
         val effectiveDelay = getEffectiveQuarantineDelaySeconds(ctx)
         if (effectiveDelay <= 0L) {
-            val newAllowed = state.allowedPackages + installed.map { it.packageName }.filterNot { isGuarded(ctx, it) }.filter { pkg ->
-                pkg in state.allowedPackages || isInstalledFromPlayStore(ctx, pkg)
-            }
+            val newAllowed = state.allowedPackages + installed.map { it.packageName }.filterNot { isGuarded(ctx, it) }
             if (newAllowed != state.allowedPackages) {
                 state = state.copy(allowedPackages = newAllowed)
                 saveState(ctx, state)
@@ -1028,15 +1074,6 @@ object WhitelistManager {
                 }
                 saveHiddenState(ctx, stillHidden)
             }
-            for (pkgInfo in installed) {
-                val pkg = pkgInfo.packageName
-                if (!isGuarded(ctx, pkgInfo) && pkg !in state.allowedPackages) {
-                    neutralize(ctx, pkg)
-                    if (DeviceOwnerHelper.isDeviceOwner(ctx)) {
-                        DeviceOwnerHelper.uninstallAppSilently(ctx, pkg)
-                    }
-                }
-            }
             return
         }
 
@@ -1045,16 +1082,6 @@ object WhitelistManager {
             if (isGuarded(ctx, pkgInfo)) continue
 
             if (pkg !in state.allowedPackages) {
-                if (!isInstalledFromPlayStore(ctx, pkg)) {
-                    Log.w(TAG, "🚨 UNAUTHORIZED PC/ADB APP DETECTED on device: $pkg -> Uninstalling!")
-                    EventLog.log(ctx, "WHITELIST", "Unauthorized PC/ADB app $pkg detected -> Uninstalled")
-                    neutralize(ctx, pkg)
-                    hidden.add(pkg)
-                    if (DeviceOwnerHelper.isDeviceOwner(ctx)) {
-                        DeviceOwnerHelper.uninstallAppSilently(ctx, pkg)
-                    }
-                    continue
-                }
                 val wasAlreadyHidden = pkg in hidden
                 Log.w(TAG, "🚨 UNAUTHORIZED APP DETECTED on device: $pkg -> Blocking access!")
                 EventLog.log(ctx, "WHITELIST", "Unauthorized app $pkg detected -> Blocked access")
@@ -1100,17 +1127,10 @@ object WhitelistManager {
             return
         }
         if (pkg in state.allowedPackages) {
-            Log.i(TAG, "Installed package $pkg is in whitelist. Allowed.")
-            return
-        }
-
-        if (!isInstalledFromPlayStore(ctx, pkg)) {
-            Log.w(TAG, "🚨 UNAUTHORIZED PC/ADB APP INSTALLED: $pkg -> Neutralizing & Uninstalling immediately!")
-            EventLog.log(ctx, "WHITELIST", "Rejected PC/ADB install: $pkg -> Uninstalled")
-            neutralize(ctx, pkg)
-            if (DeviceOwnerHelper.isDeviceOwner(ctx)) {
-                DeviceOwnerHelper.uninstallAppSilently(ctx, pkg)
+            if (pkg in state.preApprovedUntil) {
+                saveState(ctx, state.copy(preApprovedUntil = state.preApprovedUntil - pkg))
             }
+            Log.i(TAG, "Installed package $pkg is in whitelist. Allowed.")
             return
         }
 
@@ -1123,13 +1143,13 @@ object WhitelistManager {
             return
         }
 
-        Log.w(TAG, "🚨 UNAUTHORIZED APP INSTALLED: $pkg -> Neutralizing immediately!")
+        Log.w(TAG, "🚨 UNAUTHORIZED APP INSTALLED: $pkg -> Quarantining immediately!")
         EventLog.log(ctx, "WHITELIST", "Blocked on sight: $pkg installed without whitelist approval")
         val currentHidden = loadHiddenState(ctx)
         val wasAlreadyHidden = pkg in currentHidden
         neutralize(ctx, pkg)
         saveHiddenState(ctx, currentHidden + pkg)
-        if (!wasAlreadyHidden) {
+        if (!wasAlreadyHidden && state.pendingRequests.none { it.packageName == pkg }) {
             notifyAppQuarantined(ctx, pkg)
         }
     }
@@ -1153,14 +1173,19 @@ object WhitelistManager {
         synchronized(this) {
             val state = loadState(ctx)
             val wasAllowed = pkg in state.allowedPackages
-            val wasPending = state.pendingRequests.any { it.packageName == pkg }
 
-            if (!wasAllowed && !wasPending) return
+            if (!wasAllowed) {
+                val hidden = loadHiddenState(ctx) - pkg
+                saveHiddenState(ctx, hidden)
+                return
+            }
 
+            // Preserve pendingRequests so uninstalling/reinstalling an APK during quarantine
+            // does not cancel an active countdown.
             val updatedAllowed = state.allowedPackages - pkg
-            val updatedPending = state.pendingRequests.filterNot { it.packageName == pkg }
+            val updatedPreApproved = state.preApprovedUntil - pkg
 
-            saveState(ctx, state.copy(allowedPackages = updatedAllowed, pendingRequests = updatedPending))
+            saveState(ctx, state.copy(allowedPackages = updatedAllowed, preApprovedUntil = updatedPreApproved))
 
             val hidden = loadHiddenState(ctx) - pkg
             saveHiddenState(ctx, hidden)
@@ -1312,10 +1337,6 @@ object WhitelistManager {
             true
         } catch (_: Exception) {
             false
-        }
-        if (isInstalled && !isInstalledFromPlayStore(ctx, cleanPkg)) {
-            Log.w(TAG, "Refusing whitelist addition of non-Play-Store package $cleanPkg")
-            return false
         }
         if (!isInstalled && getEffectiveQuarantineDelaySeconds(ctx) <= 0L) {
             Log.w(TAG, "Refusing pre-install whitelist addition of $cleanPkg while delay is 0")
