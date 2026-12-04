@@ -80,6 +80,7 @@ object ScreenRuleManager {
         "vous", "moi", "toi", "lui", "elle", "nous", "eux",
         "you", "me", "us", "him", "her", "them",
         // Generic status & dynamic chat markers
+        "statut", "statuts", "status",
         "en ligne", "online", "vu à", "last seen",
         "message", "messages", "chat", "chats", "nouveau message", "new message", "direct",
         "photo", "photos", "vidéo", "video", "vidéos", "videos",
@@ -112,7 +113,9 @@ object ScreenRuleManager {
         "com.snapchat.android:id/ngs_chat_icon_container",
         "com.snapchat.android:id/ngs_camera_icon_container",
         "com.snapchat.android:id/ngs_community_icon_container",
-        "com.snapchat.android:id/ngs_spotlight_icon_container"
+        "com.snapchat.android:id/ngs_spotlight_icon_container",
+        "com.snapchat.android:id/opera_viewer",
+        "com.snapchat.android:id/base_image_layer_container"
     )
 
     /**
@@ -153,6 +156,21 @@ object ScreenRuleManager {
         return id.substringAfter(":id/")
             .split('_')
             .count { it.isNotBlank() && it.lowercase() !in GENERIC_WORDS } * 10
+    }
+
+    /**
+     * True when a text/desc marker is a known generic label (e.g. bare "text:Statut", "desc:Vous")
+     * that causes false positives in Settings, media viewers, or overlays, and must be pruned from
+     * existing rules whenever more specific markers exist alongside it.
+     */
+    fun isAmbiguousBlockedMarker(id: String): Boolean {
+        if (!id.startsWith("text:") && !id.startsWith("desc:")) return false
+        val raw = normalizeText(id.substringAfter(':')).lowercase()
+        if (raw.length < 3) return true
+        if (raw in GENERIC_TEXT_PHRASES) return true
+        if (raw.split(' ', '_', '-').all { it.lowercase() in GENERIC_WORDS }) return true
+        if (EPHEMERAL_PATTERNS.any { it.containsMatchIn(raw) }) return true
+        return false
     }
 
     // ──────────────────────────────────────
@@ -615,6 +633,7 @@ object ScreenRuleManager {
             Log.w(TAG, "Ignoring rule '${o.optString("name")}' — no blocked ids")
             null
         } else {
+            val cleanedBlocked = blocked.filterNot { isAmbiguousBlockedMarker(it) }.ifEmpty { blocked }
             val rawAllowed = o.optJSONArray("allowed_ids")?.let { a ->
                 (0 until a.length()).map { a.getString(it) }
             } ?: emptyList()
@@ -622,7 +641,7 @@ object ScreenRuleManager {
             ScreenRule(
                 name = o.getString("name"),
                 packageName = o.getString("package"),
-                blockedIds = blocked,
+                blockedIds = cleanedBlocked,
                 allowedIds = cleanedAllowed,
                 escapeTapId = o.optString("escape_tap_id").ifBlank { null },
                 escapeTapIndex = o.optInt("escape_tap_index", 0),
