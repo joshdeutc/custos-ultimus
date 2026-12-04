@@ -20,8 +20,8 @@
     <!-- Keyhole -->
     <path
         android:pathData="M54,58 A4,4 0 1 0 54,66 A4,4 0 1 0 54,58 Z"
-        android:fillColor="#6D28D9" />
+        android:fillColor="#991B1B" />
     <path
         android:pathData="M52,63 L56,63 L55,74 L53,74 Z"
-        android:fillColor="#6D28D9" />
+        android:fillColor="#991B1B" />
 </vector>
