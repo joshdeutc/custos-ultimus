@@ -280,18 +280,7 @@ class CommandReceiver : BroadcastReceiver() {
     }
 
     private fun handleSetWhitelistDelay(context: Context, intent: Intent) {
-        if (isMeFlavor()) {
-            Log.e("SelfControl.Cmd", "🛡️ SET_WHITELIST_DELAY REJECTED: Quarantine delay cannot be modified via ADB on 'me' flavor.")
-            return
-        }
-        val hours = intent.getIntExtra("hours", -1)
-        val global = intent.getBooleanExtra("global", false)
-        if (!global && hours <= 0) {
-            Log.e("SelfControl.Cmd", "SET_WHITELIST_DELAY: specify --ei hours <hours> or --ez global true")
-            return
-        }
-        val res = WhitelistManager.setQuarantineDelay(context, if (hours > 0) hours else 24, global)
-        Log.w("SelfControl.Cmd", "=== SET_WHITELIST_DELAY: $res ===")
+        Log.e("SelfControl.Cmd", "🛡️ SET_WHITELIST_DELAY REJECTED: Custos Ultimus Modèle A has no delay (GitHub Release only).")
     }
 
     private fun handleEnforceWhitelist(context: Context) {
@@ -301,23 +290,7 @@ class CommandReceiver : BroadcastReceiver() {
 
     private fun handleRequestWhitelistApp(context: Context, intent: Intent) {
         val pkg = intent.getStringExtra("pkg")
-        if (pkg.isNullOrBlank()) {
-            Log.e("SelfControl.Cmd", "REQUEST_WHITELIST_APP: missing --es pkg")
-            return
-        }
-        val minDelay = WhitelistManager.getEffectiveQuarantineDelaySeconds(context)
-        val requestedDelaySec = if (intent.hasExtra("delaySec")) {
-            intent.getLongExtra("delaySec", 0L)
-        } else if (intent.hasExtra("hours")) {
-            intent.getIntExtra("hours", 24) * 3600L
-        } else {
-            minDelay
-        }
-        val canBypass = BuildConfig.ALLOW_ADB_WHITELIST_BYPASS || DelayManager.isSettingsUnlocked(context)
-        val delaySec = if (canBypass) requestedDelaySec else maxOf(requestedDelaySec, minDelay)
-        val ok = WhitelistManager.requestAppAddition(context, pkg, delaySec, fromAdb = true)
-        val hours = delaySec / 3600L
-        Log.w("SelfControl.Cmd", "=== REQUEST_WHITELIST_APP $pkg ($hours h / ${delaySec}s) → ${if (ok) "QUEUED" else "IGNORED"} ===")
+        Log.e("SelfControl.Cmd", "🛡️ REQUEST_WHITELIST_APP REJECTED ($pkg): Whitelist additions require a signed GitHub Release on Custos Ultimus (GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES).")
     }
 
     private fun handleCancelWhitelistApp(context: Context, intent: Intent) {
@@ -537,6 +510,10 @@ class CommandReceiver : BroadcastReceiver() {
     }
 
     private fun handleForceSetConfig(context: Context, intent: Intent) {
+        if (isMeFlavor()) {
+            Log.e("SelfControl.Cmd", "🛡️ FORCE_SET_CONFIG REJECTED on Custos Ultimus.")
+            return
+        }
         val path = intent.getStringExtra("path")
         val json = if (!path.isNullOrBlank()) {
             val f = java.io.File(path)
@@ -588,6 +565,10 @@ class CommandReceiver : BroadcastReceiver() {
     }
 
     private fun handleUnblockUninstallGuardian(context: Context) {
+        if (isMeFlavor()) {
+            Log.e("SelfControl.Cmd", "🛡️ UNBLOCK_UNINSTALL_GUARDIAN REJECTED on Custos Ultimus.")
+            return
+        }
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? android.app.admin.DevicePolicyManager ?: return
         val currentAdmin = ComponentName(context, AdminReceiver::class.java)
         try {

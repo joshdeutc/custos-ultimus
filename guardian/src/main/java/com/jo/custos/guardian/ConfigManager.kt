@@ -143,13 +143,16 @@ class ConfigManager {
          */
         const val GITHUB_RELEASE_RULES_RESET_VERSION: Int = 1
         const val GITHUB_RELEASE_DISABLE_WHITELIST: Boolean = false
+        const val GITHUB_RELEASE_CANCEL_NUCLEAR: Boolean = false
         const val GITHUB_RELEASE_OVERRIDE_WHITELIST_DELAY_HOURS: Int = -1
         const val GITHUB_RELEASE_RESET_DELAY_RULES: Boolean = false
+        val GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_LIMIT_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_CURFEW_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_SCREEN_RULES: Set<String> = emptySet()
 
         private const val PREF_APPLIED_DISABLE_WHITELIST = "applied_disable_whitelist"
+        private const val PREF_APPLIED_CANCEL_NUCLEAR = "applied_cancel_nuclear"
         private const val PREF_APPLIED_WHITELIST_DELAY_OVERRIDE = "applied_whitelist_delay_override"
         private const val PREF_APPLIED_RESET_DELAY_RULES = "applied_reset_delay_rules"
 
@@ -168,6 +171,7 @@ class ConfigManager {
                     runCatching { File(context.filesDir, "guardian_whitelist.json").delete() }
                     runCatching { File(context.filesDir, "whitelist_state.json").delete() }
                     runCatching { File(context.filesDir, "delay_config.json").delete() }
+                    runCatching { File(context.filesDir, "nuclear_state.json").delete() }
                     runCatching { DelayManager.cancelConfigUpdates(context) }
                     prefs.edit().putInt(PREF_APPLIED_RULES_RESET_VERSION, GITHUB_RELEASE_RULES_RESET_VERSION).apply()
                     Log.w(TAG, "🔄 Applied GitHub Release rules reset v$GITHUB_RELEASE_RULES_RESET_VERSION")
@@ -183,6 +187,25 @@ class ConfigManager {
                     prefs.edit().putBoolean(PREF_APPLIED_RESET_DELAY_RULES, false).apply()
                 }
                 revocationsChecked = true
+            }
+        }
+
+        fun consumeGitHubCancelNuclear(context: Context): Boolean {
+            applyGitHubReleaseRevocations(context)
+            val prefs = context.getSharedPreferences(REVOCATION_PREFS, Context.MODE_PRIVATE)
+            return if (GITHUB_RELEASE_CANCEL_NUCLEAR) {
+                if (!prefs.getBoolean(PREF_APPLIED_CANCEL_NUCLEAR, false)) {
+                    prefs.edit().putBoolean(PREF_APPLIED_CANCEL_NUCLEAR, true).apply()
+                    Log.w(TAG, "🔄 Applied GitHub Release Nuclear Mode cancellation")
+                    true
+                } else {
+                    false
+                }
+            } else {
+                if (prefs.getBoolean(PREF_APPLIED_CANCEL_NUCLEAR, false)) {
+                    prefs.edit().putBoolean(PREF_APPLIED_CANCEL_NUCLEAR, false).apply()
+                }
+                false
             }
         }
 

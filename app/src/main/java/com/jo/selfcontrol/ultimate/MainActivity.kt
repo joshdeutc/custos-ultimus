@@ -225,15 +225,15 @@ class MainActivity : Activity() {
         val createContainer = { -> LinearLayout(this).apply { orientation = LinearLayout.VERTICAL } }
 
         // =============================================
-        //  CENTRAL HUB: Delay & Limits (the big one)
+        //  CENTRAL HUB: Custos Ultimus (Mode Cliquet)
         // =============================================
         securityCircle = com.jo.selfcontrol.ultimate.ui.FeatureCircleView(this).apply {
-            setFeatureTitle("Delay & Limits")
-            setSummaryText("Protection active")
+            setFeatureTitle("Custos Ultimus")
+            setSummaryText("Durcissement seul")
             onClickListener = { zoomCanvas.zoomInto(this) }
         }
         delayContainer = createContainer()
-        securityCircle.addContent(sectionTitleWithHelp("Security & Delay", HELP_DELAY))
+        securityCircle.addContent(sectionTitleWithHelp("Custos Ultimus · Mode Cliquet", HELP_DELAY))
         securityCircle.addContent(delayContainer)
 
         // =============================================
@@ -314,25 +314,21 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         requestWhitelistAppButton = android.widget.Button(this@MainActivity).apply {
-            if (BuildConfig.WHITELIST_ADB_ONLY) {
-                text = "🔒 Whitelist gérée via ADB"
-                setTextColor(Color.parseColor("#B0BEC5"))
-                background = roundedBackground(Color.parseColor("#263238"))
-                setOnClickListener {
-                    AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog)
-                        .setTitle("Whitelist gérée via ADB")
-                        .setMessage("Sur cette version, les applications autorisées sont configurées exclusivement par l'administrateur depuis un ordinateur via ADB.")
-                        .setPositiveButton("Compris", null)
-                        .show()
-                }
-            } else {
-                val sec = WhitelistManager.getEffectiveQuarantineDelaySeconds(this@MainActivity)
-                val hours = WhitelistManager.getEffectiveQuarantineDelayHours(this@MainActivity)
-                val tag = if (sec <= 0L) "0s" else if (sec >= 3600) "${hours}h" else "${sec / 60}m"
-                text = "+ Demander une app ($tag)"
-                setTextColor(Color.WHITE)
-                background = roundedBackground(Color.BLACK)
-                setOnClickListener { showRequestWhitelistAppDialog() }
+            text = "🔒 Ajout d'app via GitHub Release"
+            setTextColor(Color.parseColor("#E0E6ED"))
+            background = roundedBackground(Color.parseColor("#263238"))
+            setOnClickListener {
+                val d = AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog)
+                    .setTitle("Whitelist 100 % fermée")
+                    .setMessage(
+                        "Sur Custos Ultimus (Modèle A), aucune nouvelle application ne peut être autorisée depuis l'appareil ni via ADB (zéro délai).\n\n" +
+                        "Toute application installée hors Whitelist est bloquée et masquée indéfiniment.\n\n" +
+                        "Pour autoriser une nouvelle application, ajoutez son package dans GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES et publiez une nouvelle release GitHub signée."
+                    )
+                    .setPositiveButton("Compris", null)
+                    .create()
+                styleDialogForDarkTheme(d)
+                d.show()
             }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -560,55 +556,86 @@ class MainActivity : Activity() {
 
     private fun refreshDelayUI() {
         delayContainer.removeAllViews()
-        val delayState = DelayManager.loadState(this)
-        val effectiveDelay = DelayManager.getCurrentEffectiveDelaySeconds(this)
-        val now = System.currentTimeMillis()
+        val cfg = ConfigManager.loadConfig(this)
+        val wlState = WhitelistManager.loadState(this)
+        val screenRules = ScreenRuleManager.load(this)
+        val nuclearState = LimitService.getNuclearState()
+        val nuclearActive = nuclearState != null && nuclearState.active && !NuclearManager.isExpired(nuclearState)
+        val dnsHost = DeviceOwnerHelper.getPrivateDnsHost(this) ?: "Auto"
 
-        if (delayState.unlockSettingsUnlockTime > 0) {
-            if (now >= delayState.unlockSettingsUnlockTime) {
-                securityCircle.setSummaryText("🔓 Unlocked", Color.parseColor("#4CAF50"))
-            } else {
-                val remaining = ((delayState.unlockSettingsUnlockTime - now) / 1000).toInt().coerceAtLeast(0)
-                securityCircle.setSummaryText("Unlock: ${formatShortDuration(remaining)}", Color.parseColor("#FF9800"))
-            }
-        } else if (effectiveDelay > 0) {
-            securityCircle.setSummaryText("Delay: ${formatShortDuration(effectiveDelay)}")
-        } else {
-            securityCircle.setSummaryText("No delay")
-        }
-        
-        // Delay Config
-        val delayText = TextView(this).apply {
-            text = "Current Delay: ${formatTime(effectiveDelay)} (base ${formatTime(delayState.globalDelaySeconds)})"
-            setTextColor(Color.WHITE)
-            textSize = 16f
-            setPadding(0, dp(8), 0, dp(8))
-        }
-        delayContainer.addView(delayText)
+        securityCircle.setSummaryText("Durcissement seul", Color.parseColor("#DC2626"))
 
-        val editDelayBtn = Button(this).apply {
-            text = "Change Delay"
-            background = roundedBackground(Color.parseColor("#333333"))
-            setTextColor(Color.WHITE)
-            setOnClickListener { showChangeDelayDialog() }
-        }
-        delayContainer.addView(editDelayBtn)
+        // Carte explicative Modèle A (zéro délai)
+        delayContainer.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedBackground(Color.parseColor("#2A1515"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
 
-        delayContainer.addView(Button(this).apply {
-            text = "Add Scheduled Delay Rule"
-            background = roundedBackground(Color.parseColor("#333333"))
-            setTextColor(Color.WHITE)
-            setOnClickListener { showAddDelayScheduleRuleDialog() }
+            addView(TextView(this@MainActivity).apply {
+                text = "🔒 Règle unique : Durcissement seul"
+                setTextColor(Color.parseColor("#FCA5A5"))
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Aucun délai sur Custos Ultimus : tout durcissement ajouté ici s'applique immédiatement et devient 100 % permanent.\n\n" +
+                    "Tout assouplissement, suppression de règle ou autorisation d'une nouvelle app Whitelist nécessite une release GitHub signée (misha-release.jks)."
+                setTextColor(Color.parseColor("#E2E8F0"))
+                textSize = 13f
+                setPadding(0, dp(6), 0, 0)
+            })
+        })
+
+        // Récapitulatif en direct des protections actives
+        val installedSet = getCachedInstalledPackages()
+        val allowedCount = wlState.allowedPackages
+            .filter { installedSet.isEmpty() || it in installedSet }
+            .filterNot { WhitelistManager.isGuarded(this, it) }
+            .size
+
+        delayContainer.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = roundedBackground(Color.parseColor("#1E2430"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+
+            addView(TextView(this@MainActivity).apply {
+                text = "🛡️ Protections actives"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, 0, 0, dp(6))
+            })
+            val lines = listOf(
+                "• Whitelist Zero-Trust : ${if (wlState.enabled) "ACTIVE ($allowedCount apps)" else "INACTIVE"}",
+                "• Limites d'applications : ${cfg.limits.size} règle(s)",
+                "• Couvre-feux : ${cfg.periodBlocks.size} règle(s)",
+                "• Accès partiel (écran) : ${screenRules.size} règle(s)",
+                "• Mode Nucléaire : ${if (nuclearActive) "ACTIF" else "Inactif"}",
+                "• DNS privé : $dnsHost"
+            )
+            addView(TextView(this@MainActivity).apply {
+                text = lines.joinToString("\n")
+                setTextColor(Color.parseColor("#CBD5E1"))
+                textSize = 13f
+            })
         })
 
         delayContainer.addView(Button(this).apply {
             text = "📋 Guide Paramètres & Permissions"
             background = roundedBackground(Color.parseColor("#1C202A"))
-            setTextColor(Color.parseColor("#8E92A4"))
+            setTextColor(Color.parseColor("#CBD5E1"))
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, dp(8), 0, 0) }
+            ).apply { setMargins(0, dp(4), 0, 0) }
             layoutParams = lp
             setOnClickListener {
                 if (::zoomCanvas.isInitialized) zoomCanvas.zoomOut()
@@ -620,472 +647,6 @@ class MainActivity : Activity() {
                 isManualGuideOpen = true
             }
         })
-
-        if (delayState.delaySchedule.isNotEmpty()) {
-            delayContainer.addView(TextView(this).apply {
-                text = "Scheduled delay rules"
-                setTextColor(Color.parseColor("#FFCA28"))
-                textSize = 14f
-                setPadding(0, dp(12), 0, dp(8))
-            })
-            for (rule in delayState.delaySchedule) {
-                val start = "%02d:%02d".format(rule.startMinutes / 60, rule.startMinutes % 60)
-                val end = "%02d:%02d".format((rule.endMinutes % 1440) / 60, (rule.endMinutes % 1440) % 60)
-                val days = formatDays(rule.allowedDays)
-                delayContainer.addView(LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(8), dp(8), dp(8), dp(8))
-                    background = roundedBackground(Color.WHITE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8) }
-                    addView(TextView(this@MainActivity).apply {
-                        text = "$days | $start -> $end | ${formatTime(rule.delaySeconds)}"
-                        setTextColor(Color.BLACK)
-                    })
-                    addView(Button(this@MainActivity).apply {
-                        text = "🔒 Règle permanente"
-                        setTextColor(Color.WHITE)
-                        background = roundedBackground(Color.parseColor("#7B1FA2"))
-                        setOnClickListener {
-                            AlertDialog.Builder(this@MainActivity)
-                                .setTitle("Règle permanente")
-                                .setMessage("Sur Custos Ultimus, les règles de délai planifié ne peuvent pas être supprimées depuis l'appareil ni via ADB.\n\nPour les retirer, publiez une nouvelle release GitHub signée (GITHUB_RELEASE_RESET_DELAY_RULES = true ou incrémenter GITHUB_RELEASE_RULES_RESET_VERSION).")
-                                .setPositiveButton("OK", null)
-                                .show()
-                        }
-                    })
-                })
-            }
-        }
-
-        // Pending Configs UI
-        if (delayState.requestedConfigUpdates.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            val pending = delayState.requestedConfigUpdates
-                .filter { it.executeAt > now }
-                .sortedBy { it.executeAt }
-            if (pending.isNotEmpty()) {
-                delayContainer.addView(TextView(this).apply {
-                    text = "Pending config changes"
-                    setTextColor(Color.BLACK)
-                    textSize = 14f
-                    setPadding(0, dp(16), 0, dp(8))
-                })
-                for (update in pending) {
-                    val remaining = ((update.executeAt - now) / 1000).toInt()
-                    delayContainer.addView(LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(12), dp(12), dp(12), dp(12))
-                        background = roundedBackground(Color.WHITE)
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(8) }
-
-                        val currentConfig = ConfigManager.loadConfig(this@MainActivity)
-                        val cardTitle: String
-                        val diffLines: List<String>
-
-                        if (update.targetType == "APP_LIMIT") {
-                            val pkg = update.targetKey
-                            val appName = getAppName(pkg)
-                            if (update.isDelete) {
-                                cardTitle = "Suppr. limite : $appName"
-                                diffLines = listOf("  • [SUPPRIMÉ] $appName")
-                            } else {
-                                cardTitle = update.description.ifBlank { "Modifier limite : $appName" }
-                                val activeLimit = currentConfig.limits.find { it.packageName == pkg }
-                                val pendingLimit = runCatching { ConfigManager.parseAppLimit(JSONObject(update.payloadJson)) }.getOrNull()
-                                diffLines = if (pendingLimit != null) describeSingleAppDiff(activeLimit, pendingLimit) else listOf("  • $appName modifié")
-                            }
-                        } else {
-                            // Show detailed diff and descriptive title for legacy or full config updates
-                            val pendingConfig = ConfigManager.fromJsonString(update.newLimitsJson)
-                            diffLines = if (pendingConfig != null) describeConfigDiff(currentConfig, pendingConfig) else emptyList()
-
-                            cardTitle = when {
-                                update.description.isNotBlank() && update.description != "Update config" && update.description != "Mise à jour configuration" -> update.description
-                                diffLines.isNotEmpty() -> {
-                                    val firstItem = diffLines.firstOrNull { it.trim().startsWith("•") || it.trim().startsWith("[") }
-                                        ?: diffLines.first()
-                                    firstItem.trim().removePrefix("•").removePrefix("  •").trim()
-                                }
-                                pendingConfig?.limits?.isNotEmpty() == true -> {
-                                    val appNames = pendingConfig.limits.joinToString(", ") { getAppName(it.packageName) }
-                                    "Limite : $appNames"
-                                }
-                                pendingConfig?.periodBlocks?.isNotEmpty() == true -> "Couvre-feu"
-                                pendingConfig?.installBlocks?.isNotEmpty() == true -> "Bloqueur d'installation"
-                                else -> "Modification en attente"
-                            }
-                        }
-
-                        addView(TextView(this@MainActivity).apply {
-                            text = "📝 $cardTitle — ${formatTime(remaining)}"
-                            setTextColor(Color.BLACK)
-                            textSize = 14f
-                            typeface = Typeface.DEFAULT_BOLD
-                        })
-
-                        if (diffLines.isNotEmpty()) {
-                            addView(TextView(this@MainActivity).apply {
-                                text = diffLines.joinToString("\n")
-                                setTextColor(Color.BLACK)
-                                textSize = 13f
-                                setPadding(0, dp(6), 0, dp(6))
-                            })
-                        } else {
-                            addView(TextView(this@MainActivity).apply {
-                                text = update.description
-                                setTextColor(Color.BLACK)
-                                textSize = 13f
-                                setPadding(0, dp(4), 0, dp(4))
-                            })
-                        }
-
-                        addView(Button(this@MainActivity).apply {
-                            text = "Cancel this change"
-                            setTextColor(Color.WHITE)
-                            background = roundedBackground(Color.parseColor("#D32F2F"))
-                            setOnClickListener {
-                                DelayManager.cancelConfigUpdate(this@MainActivity, update.id)
-                                refreshDelayUI()
-                                refreshDashboard()
-                            }
-                        })
-                    })
-                }
-
-                delayContainer.addView(Button(this).apply {
-                    text = "Cancel all pending changes"
-                    setTextColor(Color.WHITE)
-                    background = roundedBackground(Color.parseColor("#5C1E1E"))
-                    setOnClickListener {
-                        DelayManager.cancelConfigUpdates(this@MainActivity)
-                        refreshDelayUI()
-                        refreshDashboard()
-                    }
-                })
-            }
-        }
-
-        if (delayState.pendingDelayExecuteAt > 0L && delayState.pendingDelaySeconds != null) {
-            val nowPending = System.currentTimeMillis()
-            if (delayState.pendingDelayExecuteAt > nowPending) {
-                val remaining = ((delayState.pendingDelayExecuteAt - nowPending) / 1000).toInt()
-                delayContainer.addView(TextView(this).apply {
-                    text =
-                        "Delay change pending... ${formatTime(remaining)} (→ ${formatTime(delayState.pendingDelaySeconds)})"
-                    setTextColor(Color.parseColor("#FFCA28"))
-                    textSize = 14f
-                    setPadding(0, dp(12), 0, dp(8))
-                })
-                delayContainer.addView(Button(this).apply {
-                    text = "Cancel delay change"
-                    setTextColor(Color.WHITE)
-                    background = roundedBackground(Color.parseColor("#D32F2F"))
-                    setOnClickListener {
-                        DelayManager.cancelPendingDelayChange(this@MainActivity)
-                        refreshDelayUI()
-                        refreshDashboard()
-                    }
-                })
-            }
-        }
-
-        // Pending Whitelist quarantine requests
-        val whitelistState = WhitelistManager.loadState(this)
-        if (whitelistState.pendingRequests.isNotEmpty()) {
-            delayContainer.addView(TextView(this).apply {
-                text = "⏳ Quarantaine Whitelist (${whitelistState.pendingRequests.size})"
-                setTextColor(Color.parseColor("#FF9800"))
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, dp(16), 0, dp(8))
-            })
-
-            for (req in whitelistState.pendingRequests) {
-                val remainingSec = ((req.availableAt - now) / 1000).toInt().coerceAtLeast(0)
-                val appLabel = getAppName(req.packageName)
-
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = roundedBackground(Color.WHITE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8) }
-
-                    val row = LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-
-                        val iconView = ImageView(this@MainActivity).apply {
-                            setImageDrawable(getAppIcon(req.packageName))
-                            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) }
-                        }
-                        addView(iconView)
-
-                        val txt = LinearLayout(this@MainActivity).apply {
-                            orientation = LinearLayout.VERTICAL
-                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                            addView(TextView(this@MainActivity).apply {
-                                text = appLabel
-                                textSize = 14f
-                                typeface = Typeface.DEFAULT_BOLD
-                                setTextColor(Color.BLACK)
-                            })
-                            addView(TextView(this@MainActivity).apply {
-                                text = "Déblocage dans ${formatTime(remainingSec)}"
-                                textSize = 12f
-                                setTextColor(Color.parseColor("#E65100"))
-                            })
-                        }
-                        addView(txt)
-                    }
-                    addView(row)
-
-                    val cancelBtn = Button(this@MainActivity).apply {
-                        text = "Annuler la demande"
-                        setTextColor(Color.WHITE)
-                        background = roundedBackground(Color.parseColor("#D32F2F"))
-                        val lp = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = dp(8) }
-                        layoutParams = lp
-                        setOnClickListener {
-                            WhitelistManager.cancelPendingRequest(this@MainActivity, req.packageName)
-                            Toast.makeText(this@MainActivity, "Demande annulée", Toast.LENGTH_SHORT).show()
-                            refreshDelayUI()
-                            refreshInstallBlocksUI(force = true)
-                        }
-                    }
-                    addView(cancelBtn)
-                }
-                delayContainer.addView(card)
-            }
-        }
-
-        // Pending Whitelist delay reduction
-        if (whitelistState.pendingDelayExecuteAt > 0L && whitelistState.pendingDelayHours != null) {
-            val nowPending = System.currentTimeMillis()
-            if (whitelistState.pendingDelayExecuteAt > nowPending) {
-                val remainingSec = ((whitelistState.pendingDelayExecuteAt - nowPending) / 1000).toInt()
-                val targetText = if (whitelistState.pendingDelayUseGlobal) "Aligné sur délai général" else "${whitelistState.pendingDelayHours}h"
-                delayContainer.addView(TextView(this).apply {
-                    text = "⏳ Modification délai Whitelist en attente : ${formatTime(remainingSec)} (→ $targetText)"
-                    setTextColor(Color.parseColor("#FFCA28"))
-                    textSize = 14f
-                    setPadding(0, dp(12), 0, dp(8))
-                })
-                delayContainer.addView(Button(this).apply {
-                    text = "Annuler le changement de délai Whitelist"
-                    setTextColor(Color.WHITE)
-                    background = roundedBackground(Color.parseColor("#D32F2F"))
-                    setOnClickListener {
-                        WhitelistManager.cancelPendingDelayChange(this@MainActivity)
-                        Toast.makeText(this@MainActivity, "Modification annulée", Toast.LENGTH_SHORT).show()
-                        refreshDelayUI()
-                        refreshInstallBlocksUI(force = true)
-                    }
-                })
-            }
-        }
-
-        // Pending Partial Access (Screen Rules) removals & timer changes
-        val pendingScreenRemovals = ScreenRuleManager.loadPending(this)
-            .filter { it.second > now }
-            .sortedBy { it.second }
-        val pendingScreenTimers = ScreenRuleManager.loadPendingTimerChanges(this)
-            .filter { it.executeAt > now }
-            .sortedBy { it.executeAt }
-
-        if (pendingScreenRemovals.isNotEmpty() || pendingScreenTimers.isNotEmpty()) {
-            val screenRulesByName = ScreenRuleManager.load(this).associateBy { it.name }
-            delayContainer.addView(TextView(this).apply {
-                text = "⏳ Partial Access changes (${pendingScreenRemovals.size + pendingScreenTimers.size})"
-                setTextColor(Color.BLACK)
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(0, dp(16), 0, dp(8))
-            })
-
-            for ((ruleName, executeAt) in pendingScreenRemovals) {
-                val remainingSec = ((executeAt - now) / 1000).toInt().coerceAtLeast(0)
-                val rule = screenRulesByName[ruleName]
-                val appLabel = rule?.let { getAppName(it.packageName) } ?: ""
-
-                delayContainer.addView(LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
-                    background = roundedBackground(Color.WHITE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8) }
-
-                    addView(TextView(this@MainActivity).apply {
-                        text = "🗑️ Suppr. règle d'écran : $ruleName — ${formatTime(remainingSec)}"
-                        setTextColor(Color.BLACK)
-                        textSize = 14f
-                        typeface = Typeface.DEFAULT_BOLD
-                    })
-                    if (appLabel.isNotBlank()) {
-                        addView(TextView(this@MainActivity).apply {
-                            text = "  • Application : $appLabel"
-                            setTextColor(Color.BLACK)
-                            textSize = 13f
-                            setPadding(0, dp(4), 0, dp(6))
-                        })
-                    }
-                    addView(Button(this@MainActivity).apply {
-                        text = "Cancel removal"
-                        setTextColor(Color.WHITE)
-                        background = roundedBackground(Color.parseColor("#D32F2F"))
-                        setOnClickListener {
-                            ScreenRuleManager.cancelRemoval(this@MainActivity, ruleName)
-                            refreshDelayUI()
-                            refreshPartialAccessUI(force = true)
-                        }
-                    })
-                })
-            }
-
-            for (timerChange in pendingScreenTimers) {
-                val remainingSec = ((timerChange.executeAt - now) / 1000).toInt().coerceAtLeast(0)
-                val targetLabel = protectionTimerLabel(timerChange.targetDelaySec)
-                delayContainer.addView(LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
-                    background = roundedBackground(Color.WHITE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8) }
-
-                    addView(TextView(this@MainActivity).apply {
-                        text = "🛡️ Timer règle d'écran : ${timerChange.name} — ${formatTime(remainingSec)}"
-                        setTextColor(Color.BLACK)
-                        textSize = 14f
-                        typeface = Typeface.DEFAULT_BOLD
-                    })
-                    addView(TextView(this@MainActivity).apply {
-                        text = "  • Nouveau délai : $targetLabel"
-                        setTextColor(Color.BLACK)
-                        textSize = 13f
-                        setPadding(0, dp(4), 0, dp(6))
-                    })
-                    addView(Button(this@MainActivity).apply {
-                        text = "Cancel timer change"
-                        setTextColor(Color.WHITE)
-                        background = roundedBackground(Color.parseColor("#D32F2F"))
-                        setOnClickListener {
-                            ScreenRuleManager.cancelTimerChange(this@MainActivity, timerChange.name)
-                            refreshDelayUI()
-                            refreshPartialAccessUI(force = true)
-                        }
-                    })
-                })
-            }
-        }
-
-        // ── Bouton vers la Vue d'ensemble des délais ──
-        val configuredDelays = DelayManager.getConfiguredDelays(this)
-        val dedicatedCount = configuredDelays.count { !it.isGlobal }
-        val eligibility = DelayManager.checkUninstallEligibility(this)
-
-        val overviewBtn = Button(this).apply {
-            text = if (dedicatedCount > 0) {
-                "📊 Vue d'ensemble des délais ($dedicatedCount dédié${if (dedicatedCount > 1) "s" else ""})"
-            } else {
-                "📊 Vue d'ensemble des délais (Tous alignés)"
-            }
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            background = roundedBackground(Color.parseColor("#2A3447"))
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16); bottomMargin = dp(8) }
-            layoutParams = lp
-            setOnClickListener {
-                showDelaysOverviewDialog()
-            }
-        }
-        delayContainer.addView(overviewBtn)
-
-        // Settings Unlock UI
-        if (delayState.unlockSettingsUnlockTime > 0) {
-            if (now >= delayState.unlockSettingsUnlockTime) {
-                // Unlocked!
-                delayContainer.addView(TextView(this).apply {
-                    text = "🔓 Settings & Uninstall are currently UNLOCKED."
-                    setTextColor(Color.parseColor("#4CAF50"))
-                    setPadding(0, dp(16), 0, dp(8))
-                })
-                delayContainer.addView(Button(this).apply {
-                    text = "Lock Settings"
-                    background = roundedBackground(Color.parseColor("#333333"))
-                    setTextColor(Color.WHITE)
-                    setOnClickListener { DelayManager.cancelSettingsUnlock(this@MainActivity) }
-                })
-            } else {
-                // Pending Unlock
-                val remaining = ((delayState.unlockSettingsUnlockTime - now) / 1000).toInt()
-                delayContainer.addView(TextView(this).apply {
-                    text = "Unlock Pending... ${formatTime(remaining)}"
-                    setTextColor(Color.parseColor("#FFCA28"))
-                    setPadding(0, dp(16), 0, dp(8))
-                })
-                delayContainer.addView(Button(this).apply {
-                    text = "Cancel Unlock"
-                    background = roundedBackground(Color.parseColor("#D32F2F"))
-                    setTextColor(Color.WHITE)
-                    setOnClickListener { DelayManager.cancelSettingsUnlock(this@MainActivity) }
-                })
-            }
-        } else {
-            // Locked
-            delayContainer.addView(Button(this).apply {
-                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.topMargin = dp(8)
-                layoutParams = lp
-                if (eligibility.first) {
-                    text = "Request Settings Unlock (to Uninstall)"
-                    background = roundedBackground(Color.parseColor("#333333"))
-                    setTextColor(Color.WHITE)
-                    setOnClickListener {
-                        val res = DelayManager.requestSettingsUnlock(this@MainActivity)
-                        if (!res.first) {
-                            Toast.makeText(this@MainActivity, res.second ?: "Déverrouillage refusé", Toast.LENGTH_LONG).show()
-                        }
-                        refreshDelayUI()
-                    }
-                } else {
-                    text = "🔒 Request Settings Unlock (Verrouillé)"
-                    background = roundedBackground(Color.parseColor("#261B1B"))
-                    setTextColor(Color.parseColor("#9E7A7A"))
-                    setOnClickListener {
-                        AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog)
-                            .setTitle("Désinstallation verrouillée")
-                            .setMessage(
-                                "Pour demander le déverrouillage des paramètres et désinstaller l'application, les conditions suivantes doivent être respectées :\n\n" +
-                                "1. Tous les modules doivent être sur \"Aligné sur le délai général\".\n" +
-                                "2. Le délai général doit être réglé sur 0 minute.\n" +
-                                "3. Aucune modification de délai ne doit être en cours d'attente.\n\n" +
-                                "Détail actuel :\n${eligibility.second}"
-                            )
-                            .setPositiveButton("Compris", null)
-                            .show()
-                    }
-                }
-            })
-        }
     }
 
     private fun showDelaysOverviewDialog() {
@@ -1489,15 +1050,13 @@ class MainActivity : Activity() {
             sessionFields.visibility = if (checked) View.VISIBLE else View.GONE
         }
 
-        // ── Per-rule protection timer ────────────────
-        var protectionDelaySec = existingLimit?.protectionDelaySec
-        root.addView(buildProtectionTimerRow(protectionDelaySec, activeLimit?.protectionDelaySec) { protectionDelaySec = it })
+        // ── Modèle A : règle permanente (aucun délai) ────────────────
+        val protectionDelaySec = existingLimit?.protectionDelaySec
         root.addView(TextView(this).apply {
-            text = "Overrides the global delay for this app only. A huge value makes this limit " +
-                "practically impossible to loosen on impulse."
+            text = "🔒 Règle permanente : seul le durcissement est permis (assouplissement via GitHub Release uniquement)."
             textSize = 12f
-            setTextColor(Color.parseColor("#888888"))
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(0, dp(10), 0, dp(8))
         })
 
         // ── Notification mute toggle when blocked ───────────
@@ -2245,13 +1804,12 @@ class MainActivity : Activity() {
         val (startH, startM) = addRow("Block from (24h)", existingStartH, existingStartM)
         val (endH, endM) = addRow("Until (next day if earlier, e.g. 07:00)", existingEndH, existingEndM)
 
-        var protectionDelaySec = existingProtectionDelaySec
-        wrap.addView(buildProtectionTimerRow(protectionDelaySec) { protectionDelaySec = it })
+        val protectionDelaySec = existingProtectionDelaySec
         wrap.addView(TextView(this).apply {
-            text = "Set a huge timer here to make this curfew practically permanent."
+            text = "🔒 Couvre-feu permanent : seul le durcissement est permis (retrait via GitHub Release uniquement)."
             textSize = 12f
-            setTextColor(Color.parseColor("#888888"))
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(0, dp(10), 0, dp(8))
         })
 
         val dialogTitle = if (editIndex >= 0) "Edit curfew hours" else "Curfew hours"
@@ -2318,10 +1876,7 @@ class MainActivity : Activity() {
         }
 
         if (::requestWhitelistAppButton.isInitialized) {
-            val reqSec = WhitelistManager.getEffectiveQuarantineDelaySeconds(this)
-            val reqHours = WhitelistManager.getEffectiveQuarantineDelayHours(this)
-            val reqTag = if (reqSec <= 0L) "0s" else if (reqSec >= 3600) "${reqHours}h" else "${reqSec / 60}m"
-            requestWhitelistAppButton.text = "+ Demander une app ($reqTag)"
+            requestWhitelistAppButton.text = "🔒 Ajout d'app via GitHub Release"
         }
 
         // Performance critical: do NOT build 400+ UI views if user is not looking inside this circle
@@ -2427,8 +1982,8 @@ class MainActivity : Activity() {
                             val d = AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog)
                                 .setTitle("Whitelist permanente")
                                 .setMessage(
-                                    "Sur Custos Ultimus, la Whitelist Zero-Trust activée est 100 % permanente : elle ne peut ni être désactivée ni voir son délai réduit depuis l'appareil ou via ADB.\n\n" +
-                                    "La seule manière de la désactiver est de publier une nouvelle release GitHub signée avec GITHUB_RELEASE_DISABLE_WHITELIST = true (ou en incrémentant GITHUB_RELEASE_RULES_RESET_VERSION)."
+                                    "Sur Custos Ultimus (Modèle A), la Whitelist Zero-Trust est 100 % permanente : elle ne peut ni être désactivée ni autoriser de nouvelles applications depuis l'appareil ou via ADB.\n\n" +
+                                    "Pour ajouter une app ou la désactiver, publiez une release GitHub signée (GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES ou GITHUB_RELEASE_DISABLE_WHITELIST = true)."
                                 )
                                 .setPositiveButton("OK", null)
                                 .create()
@@ -2447,83 +2002,7 @@ class MainActivity : Activity() {
         }
         installBlocksContainer.addView(toggleCard)
 
-        // 0. Configuration du Délai de Quarantaine
-        val effectiveHours = WhitelistManager.getEffectiveQuarantineDelayHours(this)
-        val delayDesc = if (state.useGlobalDelay) {
-            "${effectiveHours}h (Aligné sur délai général)"
-        } else {
-            "${effectiveHours}h"
-        }
-
-        val delayCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBackground(Color.parseColor("#1E2430"))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-
-            val row = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-
-                val txt = TextView(this@MainActivity).apply {
-                    text = "⏱️ Délai de quarantaine : $delayDesc"
-                    setTextColor(Color.parseColor("#E0E6ED"))
-                    textSize = 13f
-                    typeface = Typeface.DEFAULT_BOLD
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-                addView(txt)
-
-                val editBtn = Button(this@MainActivity).apply {
-                    text = "Modifier"
-                    textSize = 12f
-                    setTextColor(Color.WHITE)
-                    background = roundedBackground(Color.parseColor("#3A4558"))
-                    setPadding(dp(12), dp(4), dp(12), dp(4))
-                    setOnClickListener { showChangeWhitelistDelayDialog() }
-                }
-                addView(editBtn)
-            }
-            addView(row)
-
-            if (state.pendingDelayExecuteAt > now && state.pendingDelayHours != null) {
-                val remainSec = ((state.pendingDelayExecuteAt - now) / 1000).toInt()
-                val targetText = if (state.pendingDelayUseGlobal) "Aligné sur délai général" else "${state.pendingDelayHours}h"
-                val pendingRow = LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, dp(8), 0, 0)
-                    addView(TextView(this@MainActivity).apply {
-                        text = "⏳ Réduction vers $targetText dans ${formatTime(remainSec)}"
-                        setTextColor(Color.parseColor("#FFCA28"))
-                        textSize = 12f
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    addView(Button(this@MainActivity).apply {
-                        text = "Annuler"
-                        textSize = 11f
-                        setTextColor(Color.WHITE)
-                        background = roundedBackground(Color.parseColor("#C62828"))
-                        setPadding(dp(8), dp(2), dp(8), dp(2))
-                        setOnClickListener {
-                            WhitelistManager.cancelPendingDelayChange(this@MainActivity)
-                            Toast.makeText(this@MainActivity, "Modification annulée", Toast.LENGTH_SHORT).show()
-                            refreshInstallBlocksUI(force = true)
-                            refreshDelayUI()
-                        }
-                    })
-                }
-                addView(pendingRow)
-            }
-        }
-        installBlocksContainer.addView(delayCard)
+        // Modèle A : aucun délai de quarantaine (carte supprimée — ajout d'app via GitHub Release uniquement)
 
         // 1. Quarantaine (Demandes en attente)
         if (state.pendingRequests.isNotEmpty()) {
@@ -2746,44 +2225,14 @@ class MainActivity : Activity() {
     }
 
     private fun confirmRequestAddition(pkg: String, label: String) {
-        if (BuildConfig.WHITELIST_ADB_ONLY) {
-            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
-                .setTitle("Application non autorisée")
-                .setMessage(
-                    "L'application \"$label\" ($pkg) est bloquée et masquée.\n\n" +
-                    "Sur cette version, l'ajout d'applications est administré exclusivement via ADB.\n\n" +
-                    "Pour l'autoriser, connectez l'appareil en ADB et exécutez :\n\n" +
-                    "adb shell am broadcast -p com.jo.selfcontrol.ultimate -a com.jo.selfcontrol.ultimate.REQUEST_WHITELIST_APP --es pkg \"$pkg\" --el delaySec 0"
-                )
-                .setPositiveButton("Compris", null)
-                .create().also { styleDialogForDarkTheme(it); it.show() }
-            return
-        }
-
-        val delaySec = WhitelistManager.getEffectiveQuarantineDelaySeconds(this)
-        val delayHours = WhitelistManager.getEffectiveQuarantineDelayHours(this)
-        val delayText = if (delaySec <= 0L) "immédiat (0s)" else if (delaySec >= 3600) "${delayHours} heure(s)" else "${delaySec / 60} minute(s)"
-        val unlockTime = System.currentTimeMillis() + delaySec * 1000L
-        val unlockDateStr = java.text.SimpleDateFormat("dd/MM/yyyy à HH:mm", java.util.Locale.FRANCE).format(java.util.Date(unlockTime))
-
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
-            .setTitle("Mettre en quarantaine ?")
+            .setTitle("Application bloquée (Modèle A)")
             .setMessage(
-                "L'application \"$label\" sera placée dans un sas de quarantaine de $delayText.\n\n" +
-                    "Pendant cette période, elle reste complètement bloquée et masquée.\n" +
-                    "Elle rejoindra automatiquement la Whitelist le $unlockDateStr."
+                "L'application \"$label\" ($pkg) est bloquée et masquée par la Whitelist permanente de Custos Ultimus.\n\n" +
+                "Aucune nouvelle application ne peut être autorisée depuis l'appareil ou via ADB.\n\n" +
+                "Pour l'autoriser, ajoutez \"$pkg\" dans GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES (ConfigManager.kt) et publiez une nouvelle release GitHub signée."
             )
-            .setPositiveButton("Confirmer ($delayText)") { _, _ ->
-                val ok = WhitelistManager.requestAppAddition(this, pkg, delaySec)
-                if (ok) {
-                    Toast.makeText(this, "\"$label\" mise en quarantaine ($delayText)", Toast.LENGTH_LONG).show()
-                    refreshInstallBlocksUI(force = true)
-                    refreshDelayUI()
-                } else {
-                    Toast.makeText(this, "Application déjà dans la whitelist ou en attente", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("Annuler", null)
+            .setPositiveButton("Compris", null)
             .create()
         styleDialogForDarkTheme(dialog)
         dialog.show()
@@ -3550,34 +2999,23 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
             }
 
-            if (state.cancelExecuteAt > 0L) {
-                val cancelRemainSec = ((state.cancelExecuteAt - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(0)
-                controls.addView(TextView(this).apply {
-                    text = "Cancel pending: ${formatTime(cancelRemainSec)}"
-                    setTextColor(Color.parseColor("#FFCA28"))
-                    setPadding(0, dp(4), 0, dp(6))
-                })
-                controls.addView(Button(this).apply {
-                    text = "Keep Nuclear Mode"
-                    setTextColor(Color.WHITE)
-                    background = roundedBackground(Color.parseColor("#333333"))
-                    setOnClickListener { LimitService.cancelPendingNuclearCancel() }
-                })
-            } else {
-                controls.addView(Button(this).apply {
-                    text = "Request Nuclear Cancel (Delayed)"
-                    setTextColor(Color.WHITE)
-                    background = roundedBackground(Color.parseColor("#D32F2F"))
-                    setOnClickListener {
-                        LimitService.requestCancelNuclearMode()
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Cancel requested with current protection delay.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                })
-            }
+            controls.addView(Button(this).apply {
+                text = "🔒 Irrévocable jusqu'à expiration"
+                setTextColor(Color.WHITE)
+                background = roundedBackground(Color.parseColor("#7B1FA2"))
+                setOnClickListener {
+                    val d = AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog)
+                        .setTitle("Mode Nucléaire irrévocable")
+                        .setMessage(
+                            "Sur Custos Ultimus (Modèle A), un Mode Nucléaire actif ne peut pas être annulé depuis l'appareil.\n\n" +
+                            "La seule manière de l'interrompre avant expiration est de publier une release GitHub signée avec GITHUB_RELEASE_CANCEL_NUCLEAR = true."
+                        )
+                        .setPositiveButton("OK", null)
+                        .create()
+                    styleDialogForDarkTheme(d)
+                    d.show()
+                }
+            })
             nuclearStatusContainer.addView(controls)
         } else {
             nuclearCircle.setSummaryText("Inactive")

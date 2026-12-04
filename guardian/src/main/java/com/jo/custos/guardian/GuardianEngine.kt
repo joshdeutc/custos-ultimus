@@ -342,48 +342,43 @@ object GuardianEngine {
             if (ConfigManager.consumeGitHubWhitelistDisable(ctx)) {
                 finalEnabled = false
             }
-            val overrideDelay = ConfigManager.consumeGitHubWhitelistDelayOverrideHours(ctx)
-            if (overrideDelay != null) {
-                delayHours = overrideDelay
+            val addedByRelease = ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it !in allowed }
+            if (addedByRelease.isNotEmpty()) {
+                allowed.addAll(addedByRelease)
+                Log.w(TAG, "🔄 Applied GitHub Release whitelist additions: $addedByRelease")
             }
 
-            val hadPendingDelayOrDisable = (json.has("pending_delay_hours") && !json.isNull("pending_delay_hours")) ||
+            val hadPendingData = reqs.isNotEmpty() ||
+                (json.has("pending_delay_hours") && !json.isNull("pending_delay_hours")) ||
                 json.optLong("pending_delay_execute_at", 0L) > 0L ||
-                json.optLong("pending_disable_execute_at", 0L) > 0L
-            if (hadPendingDelayOrDisable) {
-                Log.w(TAG, "🔒 Purged pending whitelist delay/disable countdowns on Custos Ultimus")
+                json.optLong("pending_disable_execute_at", 0L) > 0L ||
+                (json.optJSONObject("pre_approved_until")?.length() ?: 0) > 0
+            if (hadPendingData) {
+                Log.w(TAG, "🔒 Purged pending whitelist requests/timers (Custos Ultimus Modèle A)")
             }
 
             delayHours = delayHours.coerceIn(0, 168)
             val dnsHost = if (json.has("private_dns_host")) {
                 if (json.isNull("private_dns_host")) null else json.getString("private_dns_host")
             } else DEFAULT_PRIVATE_DNS
-            val preApproved = mutableMapOf<String, Long>()
-            val preObj = json.optJSONObject("pre_approved_until")
-            if (preObj != null) {
-                val keys = preObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = preObj.optLong(k, 0L)
-                    if (v > 0L) preApproved[k] = v
-                }
-            }
 
             val state = GuardianState(
                 enabled = finalEnabled,
                 quarantineDelayHours = delayHours,
                 allowedPackages = allowed,
-                pendingRequests = reqs,
+                pendingRequests = emptyList(),
                 pendingDelayHours = null,
                 pendingDelayExecuteAt = 0L,
                 pendingDisableExecuteAt = 0L,
                 privateDnsHost = dnsHost,
-                preApprovedUntil = preApproved
+                preApprovedUntil = emptyMap()
             )
             if (nonGuards.isEmpty() ||
                 finalEnabled != enabled ||
-                delayHours != json.optInt("quarantine_delay_hours", 0) ||
-                hadPendingDelayOrDisable
+                addedByRelease.isNotEmpty() ||
+                hadPendingData
             ) {
                 saveStateInternal(ctx, state)
             }
@@ -448,37 +443,21 @@ object GuardianEngine {
                     allowed.addAll(getInitialAllowedPackages(ctx))
                 }
 
-                val reqsArr = json.optJSONArray("pending_requests") ?: JSONArray()
-                val reqs = mutableListOf<PendingRequest>()
-                for (i in 0 until reqsArr.length()) {
-                    val obj = reqsArr.getJSONObject(i)
-                    reqs.add(
-                        PendingRequest(
-                            packageName = obj.getString("package"),
-                            requestedAt = obj.getLong("requested_at"),
-                            availableAt = obj.getLong("available_at")
-                        )
-                    )
-                }
-
-                val pendingDelayHours = if (json.has("pending_delay_hours") && !json.isNull("pending_delay_hours")) {
-                    json.getInt("pending_delay_hours")
-                } else null
-                val pendingDelayExec = json.optLong("pending_delay_execute_at", 0L)
-                val pendingDisableExec = json.optLong("pending_disable_execute_at", 0L)
+                allowed.addAll(ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES.map { it.trim() }.filter { it.isNotBlank() })
 
                 val newState = GuardianState(
                     enabled = enabled,
                     quarantineDelayHours = delayHours,
                     allowedPackages = allowed,
-                    pendingRequests = reqs,
-                    pendingDelayHours = pendingDelayHours,
-                    pendingDelayExecuteAt = pendingDelayExec,
-                    pendingDisableExecuteAt = pendingDisableExec
+                    pendingRequests = emptyList(),
+                    pendingDelayHours = null,
+                    pendingDelayExecuteAt = 0L,
+                    pendingDisableExecuteAt = 0L,
+                    preApprovedUntil = emptyMap()
                 )
                 saveStateInternal(ctx, newState)
                 enforceLockdown(ctx)
-                Log.i(TAG, "Imported whitelist state: ${allowed.size} apps, delay=${delayHours}h")
+                Log.i(TAG, "Imported whitelist state: ${allowed.size} apps (Modèle A — zero pending requests)")
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed importing whitelist state: ${e.message}", e)
@@ -490,118 +469,29 @@ object GuardianEngine {
     fun checkAndPromotePendingRequests(ctx: Context) {
         synchronized(lock) {
             val state = getState(ctx)
-            val now = System.currentTimeMillis()
-            var stateChanged = false
+            val hasPendingAnything = state.pendingRequests.isNotEmpty() ||
+                state.preApprovedUntil.isNotEmpty() ||
+                state.pendingDelayHours != null ||
+                state.pendingDelayExecuteAt != 0L ||
+                state.pendingDisableExecuteAt != 0L
 
-            // 1. Promote pending apps
-            val ready = state.pendingRequests.filter { it.availableAt <= now }
-            val stillPending = state.pendingRequests.filter { it.availableAt > now }
-
-            val updatedAllowed = state.allowedPackages.toMutableSet()
-            val updatedPreApproved = state.preApprovedUntil.toMutableMap()
-            if (ready.isNotEmpty()) {
-                for (r in ready) {
-                    updatedAllowed.add(r.packageName)
-                    if (!isPackageInstalled(ctx, r.packageName)) {
-                        updatedPreApproved[r.packageName] = now + PRE_APPROVED_GRACE_MS
-                    } else {
-                        updatedPreApproved.remove(r.packageName)
-                        if (!isBlockedByLimitsOrCarapace(ctx, r.packageName)) {
-                            setPackageSuspendedInternal(ctx, r.packageName, false)
-                        }
-                        setPackageHiddenInternal(ctx, r.packageName, false)
-                    }
-                    Log.i(TAG, "Quarantine elapsed: released ${r.packageName}")
-                }
-                stateChanged = true
-            }
-
-            // 2 & 3. Pending delay reduction / whitelist deactivation are prohibited on Custos Ultimus
-            var activeDelay = state.quarantineDelayHours
-            var pDelayHours = state.pendingDelayHours
-            var pDelayExec = state.pendingDelayExecuteAt
-            if (pDelayHours != null || pDelayExec != 0L) {
-                pDelayHours = null
-                pDelayExec = 0L
-                stateChanged = true
-            }
-
-            var activeEnabled = state.enabled
-            var pDisableExec = state.pendingDisableExecuteAt
-            if (pDisableExec != 0L) {
-                pDisableExec = 0L
-                stateChanged = true
-            }
-
-            if (stateChanged) {
-                val newState = state.copy(
-                    enabled = activeEnabled,
-                    quarantineDelayHours = activeDelay,
-                    allowedPackages = updatedAllowed,
-                    pendingRequests = stillPending,
-                    pendingDelayHours = pDelayHours,
-                    pendingDelayExecuteAt = pDelayExec,
-                    pendingDisableExecuteAt = pDisableExec,
-                    preApprovedUntil = updatedPreApproved
+            if (hasPendingAnything) {
+                val cleaned = state.copy(
+                    pendingRequests = emptyList(),
+                    pendingDelayHours = null,
+                    pendingDelayExecuteAt = 0L,
+                    pendingDisableExecuteAt = 0L,
+                    preApprovedUntil = emptyMap()
                 )
-                saveStateInternal(ctx, newState)
+                saveStateInternal(ctx, cleaned)
+                Log.w(TAG, "🔒 Purged pending whitelist requests/timers (Custos Ultimus Modèle A — GitHub Release only)")
             }
-
-            scheduleNextUnlockAlarm(ctx)
         }
     }
 
     fun requestAppAddition(ctx: Context, packageName: String): Boolean {
-        synchronized(lock) {
-            checkAndPromotePendingRequests(ctx)
-            val state = getState(ctx)
-            val cleanPkg = packageName.trim()
-
-            if (isGuarded(ctx, cleanPkg) || cleanPkg in state.allowedPackages) {
-                if (isGuarded(ctx, cleanPkg) || !isBlockedByLimitsOrCarapace(ctx, cleanPkg)) {
-                    setPackageSuspendedInternal(ctx, cleanPkg, false)
-                }
-                setPackageHiddenInternal(ctx, cleanPkg, false)
-                return true
-            }
-
-            val isInstalled = isPackageInstalled(ctx, cleanPkg)
-
-            if (state.quarantineDelayHours == 0) {
-                if (!isInstalled) {
-                    Log.w(TAG, "Refusing pre-install whitelist addition while delay is 0: $cleanPkg")
-                    return false
-                }
-                val updatedAllowed = state.allowedPackages + cleanPkg
-                saveStateInternal(ctx, state.copy(allowedPackages = updatedAllowed))
-                if (!isBlockedByLimitsOrCarapace(ctx, cleanPkg)) {
-                    setPackageSuspendedInternal(ctx, cleanPkg, false)
-                }
-                setPackageHiddenInternal(ctx, cleanPkg, false)
-                Log.i(TAG, "Quarantine delay is 0: app $cleanPkg allowed immediately")
-                return true
-            }
-
-            // Check if already pending
-            if (state.pendingRequests.any { it.packageName == cleanPkg }) {
-                return true
-            }
-
-            val now = System.currentTimeMillis()
-            val delaySec = state.quarantineDelayHours * 3600L
-            val availableAt = now + (delaySec * 1000L)
-
-            val updatedRequests = state.pendingRequests + PendingRequest(cleanPkg, now, availableAt)
-            saveStateInternal(ctx, state.copy(pendingRequests = updatedRequests))
-
-            // Enforce quarantine: hide and suspend
-            setPackageSuspendedInternal(ctx, cleanPkg, true)
-            setPackageHiddenInternal(ctx, cleanPkg, true)
-
-            Log.i(TAG, "App $cleanPkg queued for quarantine ($delaySec seconds)")
-            scheduleNextUnlockAlarm(ctx)
-            return true
-        }
+        Log.w(TAG, "🔒 Blocked requestAppAddition($packageName) — Modèle A Custos Ultimus (GitHub Release only)")
+        return false
     }
 
     fun cancelPendingRequest(ctx: Context, packageName: String): Boolean {
@@ -658,29 +548,8 @@ object GuardianEngine {
     }
 
     fun requestChangeQuarantineDelay(ctx: Context, newHours: Int): Boolean {
-        if (newHours < 0) return false
-        val clampedHours = newHours.coerceIn(0, 168)
-        synchronized(lock) {
-            checkAndPromotePendingRequests(ctx)
-            val state = getState(ctx)
-            val current = state.quarantineDelayHours
-
-            if (clampedHours >= current) {
-                // Tightening / Increasing protection -> Instantaneous!
-                saveStateInternal(ctx, state.copy(
-                    quarantineDelayHours = clampedHours,
-                    pendingDelayHours = null,
-                    pendingDelayExecuteAt = 0L
-                ))
-                Log.i(TAG, "Quarantine delay increased immediately to ${clampedHours}h")
-                scheduleNextUnlockAlarm(ctx)
-                return true
-            } else {
-                // Custos Ultimus: delay is permanent and cannot be decreased on-device
-                Log.w(TAG, "🔒 Blocked quarantine delay reduction (${current}h -> ${clampedHours}h) — permanent on Custos Ultimus")
-                return false
-            }
-        }
+        Log.w(TAG, "🔒 Blocked requestChangeQuarantineDelay(${newHours}h) — Custos Ultimus Modèle A has no delay")
+        return false
     }
 
     fun cancelPendingDelayChange(ctx: Context): Boolean {
@@ -819,50 +688,25 @@ object GuardianEngine {
         }
 
         val installedSet = installed.map { it.packageName }.toSet()
-        val nowMs = System.currentTimeMillis()
-        val cleanedPreApproved = state.preApprovedUntil.filter { (pkg, until) ->
-            pkg !in installedSet && until > nowMs
-        }
+        val releaseAllowed = ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES.map { it.trim() }.filter { it.isNotBlank() }.toSet()
         val ghostAllowed = state.allowedPackages.filter {
             it !in installedSet &&
                 !isGuarded(ctx, it) &&
                 it != ctx.packageName &&
                 it !in HARD_GUARDS &&
-                (cleanedPreApproved[it] ?: 0L) <= nowMs
+                it !in releaseAllowed
         }.toSet()
-        if (ghostAllowed.isNotEmpty() || cleanedPreApproved != state.preApprovedUntil) {
-            val prunedAllowed = state.allowedPackages - ghostAllowed
-            state = state.copy(allowedPackages = prunedAllowed, preApprovedUntil = cleanedPreApproved)
+        val mergedAllowed = (state.allowedPackages - ghostAllowed) + releaseAllowed
+        if (mergedAllowed != state.allowedPackages || state.preApprovedUntil.isNotEmpty()) {
+            state = state.copy(allowedPackages = mergedAllowed, preApprovedUntil = emptyMap())
             saveStateInternal(ctx, state)
             if (ghostAllowed.isNotEmpty()) {
                 Log.w(TAG, "Guardian pruned ${ghostAllowed.size} ghost app(s) from whitelist: $ghostAllowed")
             }
         }
 
-        if (state.quarantineDelayHours <= 0) {
-            val newlyAllowed = installed.map { it.packageName }.filterNot { isGuarded(ctx, it) }
-            val merged = state.allowedPackages + newlyAllowed
-            if (merged != state.allowedPackages) {
-                state = state.copy(allowedPackages = merged)
-                saveStateInternal(ctx, state)
-            }
-            for (pkgInfo in installed) {
-                val pkg = pkgInfo.packageName
-                if (isGuarded(ctx, pkg) || pkg in state.allowedPackages) {
-                    if (isGuarded(ctx, pkg) || !isBlockedByLimitsOrCarapace(ctx, pkg)) {
-                        setPackageSuspendedInternal(ctx, pkg, false)
-                    } else {
-                        setPackageSuspendedInternal(ctx, pkg, true)
-                    }
-                    setPackageHiddenInternal(ctx, pkg, false)
-                } else {
-                    setPackageSuspendedInternal(ctx, pkg, true)
-                    setPackageHiddenInternal(ctx, pkg, true)
-                }
-            }
-            return
-        }
-
+        // Custos Ultimus Modèle A: NEVER auto-whitelist newly installed apps (even if legacy delay was 0).
+        // Every non-guarded app absent from allowedPackages is unconditionally hidden & suspended.
         for (pkgInfo in installed) {
             val pkg = pkgInfo.packageName
             if (isGuarded(ctx, pkg) || pkg in state.allowedPackages) {
@@ -874,7 +718,7 @@ object GuardianEngine {
                 }
                 setPackageHiddenInternal(ctx, pkg, false)
             } else {
-                // Unauthorized app (Play Store or sideloaded APK) -> hide and suspend in quarantine
+                // Unauthorized app (Play Store or sideloaded APK) -> hide and suspend permanently until GitHub Release
                 setPackageSuspendedInternal(ctx, pkg, true)
                 setPackageHiddenInternal(ctx, pkg, true)
             }
@@ -930,26 +774,20 @@ object GuardianEngine {
         }
         val state = getState(ctx)
         if (!state.enabled) return
-        if (pkg in state.allowedPackages) {
-            if (pkg in state.preApprovedUntil) {
+        if (pkg in state.allowedPackages || pkg in ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES) {
+            if (pkg !in state.allowedPackages) {
                 synchronized(lock) {
                     val cur = getState(ctx)
-                    saveStateInternal(ctx, cur.copy(preApprovedUntil = cur.preApprovedUntil - pkg))
+                    saveStateInternal(ctx, cur.copy(allowedPackages = cur.allowedPackages + pkg))
                 }
             }
             return
         }
 
-        if (state.quarantineDelayHours <= 0) {
-            requestAppAddition(ctx, pkg)
-            Log.i(TAG, "Quarantine delay is 0: Guardian auto-allowed newly installed app: $pkg")
-        } else {
-            // Quarantine ALL unauthorized installs (Play Store and sideloaded APKs alike):
-            // hide & suspend until the user requests approval and completes the quarantine delay.
-            setPackageSuspendedInternal(ctx, pkg, true)
-            setPackageHiddenInternal(ctx, pkg, true)
-            Log.w(TAG, "Guardian quarantined newly installed unauthorized app: $pkg (playStore=${isInstalledFromPlayStore(ctx, pkg)})")
-        }
+        // Custos Ultimus Modèle A: unconditionally hide & suspend any newly installed unauthorized app
+        setPackageSuspendedInternal(ctx, pkg, true)
+        setPackageHiddenInternal(ctx, pkg, true)
+        Log.w(TAG, "🔒 Guardian quarantined unauthorized newly installed app: $pkg (playStore=${isInstalledFromPlayStore(ctx, pkg)}) — requires GitHub Release")
     }
 
     fun releaseAll(ctx: Context) {

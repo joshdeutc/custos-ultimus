@@ -258,33 +258,19 @@ object WhitelistManager {
 
         var quarantineHours = json.optInt("quarantine_delay_hours", DEFAULT_DELAY_HOURS)
         val useGlobal = json.optBoolean("use_global_delay", false)
-        var pendingDelayHours = if (json.has("pending_delay_hours") && !json.isNull("pending_delay_hours")) json.getInt("pending_delay_hours") else null
-        var pendingDelayUseGlobal = json.optBoolean("pending_delay_use_global", false)
-        var pendingDelayExecuteAt = json.optLong("pending_delay_execute_at", 0L)
-
         quarantineHours = quarantineHours.coerceIn(0, 168)
-        val preApproved = mutableMapOf<String, Long>()
-        val preObj = json.optJSONObject("pre_approved_until")
-        if (preObj != null) {
-            val keys = preObj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = preObj.optLong(k, 0L)
-                if (v > 0L) preApproved[k] = v
-            }
-        }
 
         return WhitelistState(
             enabled = enabled,
             allowedPackages = allowed,
-            pendingRequests = pending,
+            pendingRequests = emptyList(),
             quarantineDelayHours = quarantineHours,
             useGlobalDelay = useGlobal,
             pendingDelayHours = null,
             pendingDelayUseGlobal = false,
             pendingDelayExecuteAt = 0L,
             pendingDisableExecuteAt = 0L,
-            preApprovedUntil = preApproved
+            preApprovedUntil = emptyMap()
         )
     }
 
@@ -321,15 +307,18 @@ object WhitelistManager {
             }
         }
         val file = File(ctx.filesDir, STATE_FILE)
+        val releaseAllowed = ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
         if (!file.exists()) {
-            val initialAllowed = getInitialAllowedPackages(ctx)
+            val initialAllowed = getInitialAllowedPackages(ctx) + releaseAllowed
             val initialEnabled = false
             ConfigManager.consumeGitHubWhitelistDisable(ctx)
-            val initialDelay = ConfigManager.consumeGitHubWhitelistDelayOverrideHours(ctx) ?: DEFAULT_DELAY_HOURS
             val defaultState = WhitelistState(
                 enabled = initialEnabled,
                 allowedPackages = initialAllowed,
-                quarantineDelayHours = initialDelay
+                quarantineDelayHours = DEFAULT_DELAY_HOURS
             )
             saveState(ctx, defaultState)
             return defaultState
@@ -342,12 +331,26 @@ object WhitelistManager {
         return try {
             val json = JSONObject(file.readText())
             var state = parseWhitelistState(ctx, json)
-            val hadPending = (json.has("pending_delay_hours") && !json.isNull("pending_delay_hours")) ||
+            val hadPending = (json.optJSONArray("pending_requests")?.length() ?: 0) > 0 ||
+                (json.optJSONObject("pre_approved_until")?.length() ?: 0) > 0 ||
+                (json.has("pending_delay_hours") && !json.isNull("pending_delay_hours")) ||
                 json.optLong("pending_delay_execute_at", 0L) > 0L ||
                 json.optLong("pending_disable_execute_at", 0L) > 0L
             var changed = hadPending
             if (hadPending) {
-                Log.w(TAG, "🔒 Purged pending whitelist delay/disable countdowns on Custos Ultimus")
+                Log.w(TAG, "🔒 Purged pending whitelist requests/timers (Custos Ultimus Modèle A)")
+            }
+            val addedByRelease = releaseAllowed.filter { it !in state.allowedPackages }
+            if (addedByRelease.isNotEmpty()) {
+                state = state.copy(allowedPackages = state.allowedPackages + addedByRelease)
+                val hidden = loadHiddenState(ctx).toMutableSet()
+                for (pkg in addedByRelease) {
+                    release(ctx, pkg)
+                    hidden.remove(pkg)
+                }
+                saveHiddenState(ctx, hidden)
+                Log.w(TAG, "🔄 Applied GitHub Release whitelist additions: $addedByRelease")
+                changed = true
             }
             if (ConfigManager.consumeGitHubWhitelistDisable(ctx) && state.enabled) {
                 state = state.copy(enabled = false)
@@ -356,11 +359,6 @@ object WhitelistManager {
                     release(ctx, pkg)
                 }
                 saveHiddenState(ctx, emptySet())
-                changed = true
-            }
-            val overrideDelay = ConfigManager.consumeGitHubWhitelistDelayOverrideHours(ctx)
-            if (overrideDelay != null && (state.quarantineDelayHours != overrideDelay || state.useGlobalDelay)) {
-                state = state.copy(quarantineDelayHours = overrideDelay, useGlobalDelay = false)
                 changed = true
             }
             if (changed) {
@@ -388,105 +386,30 @@ object WhitelistManager {
         var state = loadStateInternal(ctx)
         if (!state.enabled) return state
 
-        val now = System.currentTimeMillis()
-
-        // If Guardian is Device Owner, delegate promotion to GuardianEngine via enforceLockdown()
-        // because saveWhitelistStateJson() is constitutionally blocked once initialized.
         if (GuardianClient.isAvailable && GuardianClient.isGuardianDeviceOwner()) {
-            val ready = state.pendingRequests.filter { it.availableAt <= now }
-            val disableReady = state.pendingDisableExecuteAt in 1..now
-            val delayReady = state.pendingDelayExecuteAt in 1..now && state.pendingDelayHours != null
-
-            if (ready.isNotEmpty() || disableReady || delayReady) {
-                GuardianClient.enforceLockdown()
-                state = loadStateInternal(ctx)
-
-                if (disableReady && !state.enabled) {
-                    saveHiddenState(ctx, emptySet())
-                    Log.w(TAG, "Pending whitelist disable executed via Guardian -> Whitelist DISABLED")
-                    EventLog.log(ctx, "WHITELIST", "Pending deactivation executed via Guardian -> Whitelist DISABLED")
-                    notifyWhitelistDisabled(ctx)
-                    return state
-                }
-
-                if (ready.isNotEmpty()) {
-                    val hidden = loadHiddenState(ctx).toMutableSet()
-                    for (req in ready) {
-                        val pkg = req.packageName
-                        AppWatcherService.blockedApps.remove(pkg)
-                        hidden.remove(pkg)
-                        val key = "$pkg:${req.availableAt}"
-                        if (notifiedUnlockedKeys.add(key)) {
-                            Log.w(TAG, "Pending whitelist delay completed via Guardian for: $pkg")
-                            EventLog.log(ctx, "WHITELIST", "Quarantine delay expired: added $pkg to whitelist")
-                            notifyAppUnlocked(ctx, pkg)
-                        }
-                    }
-                    saveHiddenState(ctx, hidden)
-                }
-            }
-            scheduleNextUnlockAlarm(ctx)
             return state
         }
 
-        var modified = false
+        val hasPending = state.pendingRequests.isNotEmpty() ||
+            state.preApprovedUntil.isNotEmpty() ||
+            state.pendingDisableExecuteAt != 0L ||
+            state.pendingDelayExecuteAt != 0L ||
+            state.pendingDelayHours != null ||
+            state.pendingDelayUseGlobal
 
-        // -1 & 0. Pending whitelist deactivation and delay changes are purged on Custos Ultimus
-        if (state.pendingDisableExecuteAt != 0L || state.pendingDelayExecuteAt != 0L || state.pendingDelayHours != null || state.pendingDelayUseGlobal) {
+        if (hasPending) {
             state = state.copy(
+                pendingRequests = emptyList(),
                 pendingDelayHours = null,
                 pendingDelayUseGlobal = false,
                 pendingDelayExecuteAt = 0L,
-                pendingDisableExecuteAt = 0L
+                pendingDisableExecuteAt = 0L,
+                preApprovedUntil = emptyMap()
             )
-            modified = true
-            Log.w(TAG, "🔒 Cleared pending whitelist disable/delay timers (GitHub Release only)")
-        }
-
-        // 1. Check pending requests that reached their unlock time
-        val ready = state.pendingRequests.filter { it.availableAt <= now }
-        if (ready.isNotEmpty()) {
-            val newlyAllowed = ready.map { it.packageName }.toSet()
-            val updatedPending = state.pendingRequests.filter { it.availableAt > now }
-            val updatedAllowed = state.allowedPackages + newlyAllowed
-            val updatedPreApproved = state.preApprovedUntil.toMutableMap()
-            for (pkg in newlyAllowed) {
-                val installedNow = try {
-                    ctx.packageManager.getPackageInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-                    true
-                } catch (_: Exception) {
-                    false
-                }
-                if (!installedNow) {
-                    updatedPreApproved[pkg] = now + PRE_APPROVED_GRACE_MS
-                } else {
-                    updatedPreApproved.remove(pkg)
-                }
-            }
-            state = state.copy(
-                allowedPackages = updatedAllowed,
-                pendingRequests = updatedPending,
-                preApprovedUntil = updatedPreApproved
-            )
-            modified = true
-            Log.w(TAG, "Pending whitelist delay completed for: $newlyAllowed -> Added to whitelist")
-            EventLog.log(ctx, "WHITELIST", "Quarantine delay expired: added $newlyAllowed to whitelist")
-
-            // Release the packages immediately: unhide + unsuspend + remove from blockedApps
-            val hidden = loadHiddenState(ctx).toMutableSet()
-            for (pkg in newlyAllowed) {
-                release(ctx, pkg)
-                hidden.remove(pkg)
-                notifyAppUnlocked(ctx, pkg)
-            }
-            saveHiddenState(ctx, hidden)
-        }
-
-        if (modified) {
             saveState(ctx, state)
+            Log.w(TAG, "🔒 Cleared pending whitelist requests/timers (Custos Ultimus Modèle A — GitHub Release only)")
         }
 
-        scheduleNextUnlockAlarm(ctx)
         return state
     }
 
@@ -726,56 +649,8 @@ object WhitelistManager {
      * - If reducing the delay: deferred by the current delay duration to prevent impulse relaxation.
      */
     fun setQuarantineDelay(ctx: Context, newHours: Int, useGlobal: Boolean = false): String {
-        val targetHours = if (useGlobal) {
-            (DelayManager.getCurrentEffectiveDelaySeconds(ctx) / 3600).coerceAtLeast(1)
-        } else {
-            newHours
-        }
-        if (GuardianClient.isAvailable && GuardianClient.isGuardianDeviceOwner()) {
-            val currentHours = getEffectiveQuarantineDelayHours(ctx)
-            if (targetHours < currentHours) {
-                Log.w(TAG, "🔒 Blocked quarantine delay reduction ($currentHours -> $targetHours) — permanent on Custos Ultimus")
-                return "🔒 Réduction refusée : sur Custos Ultimus, le délai de quarantaine est permanent et ne peut être qu'augmenté (retrait via GitHub Release uniquement)."
-            }
-            val ok = GuardianClient.requestChangeQuarantineDelay(targetHours)
-            GuardianClient.getWhitelistStateJson()?.let { remoteJson ->
-                runCatching { File(ctx.filesDir, STATE_FILE).writeText(remoteJson) }
-            }
-            cachedState = null
-            val desc = if (useGlobal) "aligné sur le délai général (${targetHours}h)" else "$targetHours heure(s)"
-            return if (ok) {
-                EventLog.log(ctx, "WHITELIST", "Changement de délai vers $desc soumis au Guardian")
-                "Délai de quarantaine mis à jour via le Guardian : $desc"
-            } else {
-                "🔒 Réduction refusée ou échec de mise à jour du délai via le Guardian."
-            }
-        }
-        val state = loadState(ctx)
-        val currentSec = getEffectiveQuarantineDelaySeconds(ctx)
-        val newSec = if (useGlobal) {
-            DelayManager.getCurrentEffectiveDelaySeconds(ctx).toLong()
-        } else {
-            newHours * 3600L
-        }
-
-        val desc = if (useGlobal) "aligné sur le délai général" else "$newHours heure(s)"
-
-        if (newSec >= currentSec) {
-            val updated = state.copy(
-                quarantineDelayHours = if (newHours >= 0) newHours else state.quarantineDelayHours,
-                useGlobalDelay = useGlobal,
-                pendingDelayHours = null,
-                pendingDelayUseGlobal = false,
-                pendingDelayExecuteAt = 0L
-            )
-            saveState(ctx, updated)
-            Log.w(TAG, "Quarantine delay set immediately to $desc")
-            EventLog.log(ctx, "WHITELIST", "Quarantine delay set immediately to $desc")
-            return "Délai de quarantaine mis à jour : $desc"
-        } else {
-            Log.w(TAG, "🔒 Blocked quarantine delay reduction to $desc (${currentSec}s -> ${newSec}s) — permanent on Custos Ultimus")
-            return "🔒 Réduction refusée : sur Custos Ultimus, le délai de quarantaine est permanent et ne peut être qu'augmenté (retrait via GitHub Release uniquement)."
-        }
+        Log.w(TAG, "🔒 Blocked setQuarantineDelay(${newHours}h, useGlobal=$useGlobal) — Custos Ultimus Modèle A has no delay")
+        return "🔒 Modèle A Custos Ultimus : il n'existe aucun délai. Seul le durcissement est permis sur l'appareil (tout ajout/assouplissement passe par GitHub Release)."
     }
 
     /**
@@ -1026,23 +901,23 @@ object WhitelistManager {
         }
 
         val installedSet = installed.map { it.packageName }.toSet()
-        val nowMs = System.currentTimeMillis()
-        val cleanedPreApproved = state.preApprovedUntil.filter { (pkg, until) ->
-            pkg !in installedSet && until > nowMs
-        }
+        val releaseAllowed = ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
 
         // 2b. Reconcile ghost packages: prune any 3rd-party allowed package that is no longer installed
-        // on the device, except freshly pre-approved packages still within their 24h install grace window.
+        // on the device (unless pre-approved in GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES).
         val ghostAllowed = state.allowedPackages.filter {
             it !in installedSet &&
                 !isGuarded(ctx, it) &&
                 it != ctx.packageName &&
                 it !in HARD_GUARDS &&
-                (cleanedPreApproved[it] ?: 0L) <= nowMs
+                it !in releaseAllowed
         }.toSet()
-        if (ghostAllowed.isNotEmpty() || cleanedPreApproved != state.preApprovedUntil) {
-            val prunedAllowed = state.allowedPackages - ghostAllowed
-            state = state.copy(allowedPackages = prunedAllowed, preApprovedUntil = cleanedPreApproved)
+        val mergedAllowed = (state.allowedPackages - ghostAllowed) + releaseAllowed
+        if (mergedAllowed != state.allowedPackages || state.preApprovedUntil.isNotEmpty()) {
+            state = state.copy(allowedPackages = mergedAllowed, preApprovedUntil = emptyMap())
             saveState(ctx, state)
             if (ghostAllowed.isNotEmpty()) {
                 Log.w(TAG, "Pruned ${ghostAllowed.size} uninstalled ghost app(s) from whitelist: $ghostAllowed")
@@ -1055,35 +930,14 @@ object WhitelistManager {
             }
         }
 
-        val effectiveDelay = getEffectiveQuarantineDelaySeconds(ctx)
-        if (effectiveDelay <= 0L) {
-            val newAllowed = state.allowedPackages + installed.map { it.packageName }.filterNot { isGuarded(ctx, it) }
-            if (newAllowed != state.allowedPackages) {
-                state = state.copy(allowedPackages = newAllowed)
-                saveState(ctx, state)
-            }
-            val currentlyHidden = loadHiddenState(ctx)
-            if (currentlyHidden.isNotEmpty()) {
-                val stillHidden = mutableSetOf<String>()
-                for (pkg in currentlyHidden) {
-                    if (pkg in state.allowedPackages || isGuarded(ctx, pkg)) {
-                        release(ctx, pkg)
-                    } else {
-                        stillHidden.add(pkg)
-                    }
-                }
-                saveHiddenState(ctx, stillHidden)
-            }
-            return
-        }
-
+        // Custos Ultimus Modèle A: NEVER auto-whitelist newly installed apps (no 0h delay bypass).
         for (pkgInfo in installed) {
             val pkg = pkgInfo.packageName
             if (isGuarded(ctx, pkgInfo)) continue
 
             if (pkg !in state.allowedPackages) {
                 val wasAlreadyHidden = pkg in hidden
-                Log.w(TAG, "🚨 UNAUTHORIZED APP DETECTED on device: $pkg -> Blocking access!")
+                Log.w(TAG, "🚨 UNAUTHORIZED APP DETECTED on device: $pkg -> Blocking access permanently until GitHub Release!")
                 EventLog.log(ctx, "WHITELIST", "Unauthorized app $pkg detected -> Blocked access")
                 neutralize(ctx, pkg)
                 hidden.add(pkg)
@@ -1126,30 +980,23 @@ object WhitelistManager {
             Log.i(TAG, "Installed package $pkg is system or guarded app. Allowed.")
             return
         }
-        if (pkg in state.allowedPackages) {
-            if (pkg in state.preApprovedUntil) {
-                saveState(ctx, state.copy(preApprovedUntil = state.preApprovedUntil - pkg))
+        if (pkg in state.allowedPackages || pkg in ConfigManager.GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES) {
+            if (pkg !in state.allowedPackages) {
+                saveState(ctx, state.copy(allowedPackages = state.allowedPackages + pkg))
+                release(ctx, pkg)
             }
             Log.i(TAG, "Installed package $pkg is in whitelist. Allowed.")
             return
         }
 
-        val effectiveDelay = getEffectiveQuarantineDelaySeconds(ctx)
-        if (effectiveDelay <= 0L) {
-            val updated = state.allowedPackages + pkg
-            saveState(ctx, state.copy(allowedPackages = updated))
-            release(ctx, pkg)
-            Log.i(TAG, "Quarantine delay is 0: automatically whitelisted $pkg")
-            return
-        }
-
-        Log.w(TAG, "🚨 UNAUTHORIZED APP INSTALLED: $pkg -> Quarantining immediately!")
-        EventLog.log(ctx, "WHITELIST", "Blocked on sight: $pkg installed without whitelist approval")
+        // Custos Ultimus Modèle A: unconditionally quarantine any newly installed unauthorized app (no 0h bypass)
+        Log.w(TAG, "🚨 UNAUTHORIZED APP INSTALLED: $pkg -> Quarantining permanently until GitHub Release!")
+        EventLog.log(ctx, "WHITELIST", "Blocked on sight: $pkg installed without whitelist approval (GitHub Release required)")
         val currentHidden = loadHiddenState(ctx)
         val wasAlreadyHidden = pkg in currentHidden
         neutralize(ctx, pkg)
         saveHiddenState(ctx, currentHidden + pkg)
-        if (!wasAlreadyHidden && state.pendingRequests.none { it.packageName == pkg }) {
+        if (!wasAlreadyHidden) {
             notifyAppQuarantined(ctx, pkg)
         }
     }
@@ -1221,7 +1068,6 @@ object WhitelistManager {
      * Tapping opens MainActivity directly to the quarantine confirmation dialog.
      */
     fun notifyAppQuarantined(ctx: Context, pkg: String) {
-        if (getEffectiveQuarantineDelaySeconds(ctx) <= 0L) return
         try {
             ensureNotificationChannel(ctx)
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -1232,9 +1078,6 @@ object WhitelistManager {
             } catch (e: Exception) {
                 pkg.substringAfterLast('.')
             }
-
-            val delaySec = getEffectiveQuarantineDelaySeconds(ctx)
-            val delayText = if (delaySec >= 3600) "${delaySec / 3600}h" else "${delaySec / 60}m"
 
             val intent = Intent(ctx, MainActivity::class.java).apply {
                 action = "com.jo.selfcontrol.ultimate.ACTION_WHITELIST_PROMPT"
@@ -1250,21 +1093,10 @@ object WhitelistManager {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            val title: String
-            val contentText: String
-            val bigText: String
-            if (BuildConfig.WHITELIST_ADB_ONLY) {
-                title = "🔒 Application bloquée : $appLabel"
-                contentText = "Non autorisée — Déblocage via ADB uniquement"
-                bigText = "L'application \"$appLabel\" ($pkg) a été installée mais ne figure pas dans la Whitelist.\n\n" +
-                    "Elle a été masquée et bloquée.\n" +
-                    "Sur cette version, les applications ne peuvent être autorisées que par l'administrateur via commande ADB."
-            } else {
-                title = "📥 Nouvelle application : $appLabel"
-                contentText = "Toucher pour demander l'ajout à la Whitelist ($delayText)"
-                bigText = "L'application \"$appLabel\" ($pkg) a été installée et immédiatement isolée.\n\n" +
-                    "Touchez ici pour demander son ajout à la Whitelist (délai de quarantaine : $delayText)."
-            }
+            val title = "🔒 Application bloquée : $appLabel"
+            val contentText = "Non autorisée — Ajout via GitHub Release uniquement"
+            val bigText = "L'application \"$appLabel\" ($pkg) a été installée mais ne figure pas dans la Whitelist permanente de Custos Ultimus.\n\n" +
+                "Elle a été masquée et bloquée. Pour l'autoriser, ajoutez son package dans GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES et publiez une nouvelle release GitHub signée."
 
             val notif = NotificationCompat.Builder(ctx, NOTIF_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
@@ -1322,64 +1154,8 @@ object WhitelistManager {
         delaySeconds: Long = getEffectiveQuarantineDelaySeconds(ctx),
         fromAdb: Boolean = false
     ): Boolean {
-        if (BuildConfig.WHITELIST_ADB_ONLY && !fromAdb) {
-            Log.w(TAG, "Refused UI whitelist request: flavor requires ADB ($pkg)")
-            return false
-        }
-        val cleanPkg = sanitizePackageName(pkg)
-        if (cleanPkg.isBlank()) return false
-        if (BuildConfig.BLOCK_ALL_BROWSERS && BrowserBlocklist.isBrowser(ctx, cleanPkg)) {
-            Log.w(TAG, "Refusing whitelist addition of browser $cleanPkg (BLOCK_ALL_BROWSERS active)")
-            return false
-        }
-        val isInstalled = try {
-            ctx.packageManager.getPackageInfo(cleanPkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
-            true
-        } catch (_: Exception) {
-            false
-        }
-        if (!isInstalled && getEffectiveQuarantineDelaySeconds(ctx) <= 0L) {
-            Log.w(TAG, "Refusing pre-install whitelist addition of $cleanPkg while delay is 0")
-            return false
-        }
-        if (GuardianClient.isAvailable && GuardianClient.isGuardianDeviceOwner()) {
-            return GuardianClient.requestAppAddition(cleanPkg)
-        }
-        val state = loadState(ctx)
-        if (cleanPkg in state.allowedPackages) {
-            Log.i(TAG, "App $cleanPkg already in whitelist.")
-            return false
-        }
-        val now = System.currentTimeMillis()
-        val canBypass = (BuildConfig.ALLOW_ADB_WHITELIST_BYPASS && fromAdb) || DelayManager.isSettingsUnlocked(ctx)
-        val minDelay = getEffectiveQuarantineDelaySeconds(ctx)
-        val effectiveDelay = if (canBypass) delaySeconds else maxOf(delaySeconds, minDelay)
-
-        if (effectiveDelay <= 0L) {
-            val updated = state.allowedPackages + cleanPkg
-            val filteredPending = state.pendingRequests.filterNot { it.packageName == cleanPkg }
-            saveState(ctx, state.copy(allowedPackages = updated, pendingRequests = filteredPending))
-            release(ctx, cleanPkg)
-            val hidden = loadHiddenState(ctx).toMutableSet()
-            hidden.remove(cleanPkg)
-            saveHiddenState(ctx, hidden)
-            Log.w(TAG, "Immediately added $cleanPkg to whitelist (delaySec=0)")
-            EventLog.log(ctx, "WHITELIST", "Immediately added $cleanPkg to whitelist (fromAdb=$fromAdb)")
-            return true
-        }
-        val existing = state.pendingRequests.find { it.packageName == cleanPkg }
-        if (existing != null) {
-            Log.i(TAG, "App $cleanPkg already pending until ${java.util.Date(existing.availableAt)}")
-            return false
-        }
-        val availableAt = now + effectiveDelay * 1000L
-        val newPending = state.pendingRequests + PendingRequest(cleanPkg, now, availableAt)
-        saveState(ctx, state.copy(pendingRequests = newPending))
-        scheduleNextUnlockAlarm(ctx)
-        val hours = effectiveDelay / 3600L
-        Log.w(TAG, "Added $cleanPkg to quarantine. Available in ${effectiveDelay}s / ${hours}h (at ${java.util.Date(availableAt)})")
-        EventLog.log(ctx, "WHITELIST", "Requested $cleanPkg addition with ${effectiveDelay}s delay (fromAdb=$fromAdb)")
-        return true
+        Log.w(TAG, "🔒 Blocked requestAppAddition($pkg, fromAdb=$fromAdb) — Modèle A Custos Ultimus (GitHub Release only)")
+        return false
     }
 
     fun requestAppAddition(ctx: Context, pkg: String, delayHours: Int, fromAdb: Boolean = false): Boolean {

@@ -968,14 +968,7 @@ class LimitService : Service() {
     }
 
     private fun requestCancelNuclearModeInternal() {
-        val state = nuclearState ?: return
-        if (state.cancelExecuteAt > 0L) return
-        val delaySec = DelayManager.getCurrentEffectiveDelaySeconds(this)
-        val now = System.currentTimeMillis()
-        val updated = NuclearManager.withCancelRequested(state, now, now + delaySec * 1000L)
-        nuclearState = updated
-        NuclearManager.saveState(this, updated)
-        updateNotification("Nuclear cancel requested (${delaySec}s delay)")
+        Log.w(TAG, "🔒 Blocked Nuclear cancel request — Mode Nucléaire est irrévocable sur Custos Ultimus (GitHub Release uniquement)")
     }
 
     private fun cancelPendingNuclearCancelInternal() {
@@ -984,7 +977,6 @@ class LimitService : Service() {
         val updated = NuclearManager.withCancelCleared(state)
         nuclearState = updated
         NuclearManager.saveState(this, updated)
-        updateNotification("Nuclear cancel request removed")
     }
 
     /**
