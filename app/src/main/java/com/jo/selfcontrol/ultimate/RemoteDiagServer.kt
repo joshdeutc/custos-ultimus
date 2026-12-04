@@ -207,6 +207,14 @@ object RemoteDiagServer {
             "/sessions" -> Triple(200, "application/json", getEffectiveSessionsJson(ctx))
             "/delay" -> Triple(200, "application/json", getEffectiveDelayJson(ctx))
             "/screen-rules" -> Triple(200, "application/json", getEffectiveScreenRulesJson(ctx))
+            "/requests" -> {
+                val fmt = query["format"]?.trim()?.lowercase(Locale.US)
+                if (fmt == "json") {
+                    Triple(200, "application/json", AppRequestStore.getRequestsJsonString(ctx))
+                } else {
+                    Triple(200, "text/plain; charset=utf-8", AppRequestStore.getRequestsText(ctx))
+                }
+            }
             "/events" -> {
                 val n = (query["n"]?.toIntOrNull() ?: 200).coerceIn(1, 2000)
                 Triple(200, "text/plain", readFileTail(File(ctx.filesDir, "events.log"), n))
@@ -238,6 +246,7 @@ object RemoteDiagServer {
             "/sessions",
             "/delay",
             "/screen-rules",
+            "/requests",
             "/events?n=200",
             "/logcat?n=200",
             "/packages?q="
@@ -326,6 +335,7 @@ object RemoteDiagServer {
             put("sessions", parseJsonSafe(getEffectiveSessionsJson(ctx)))
             put("delay", parseJsonSafe(getEffectiveDelayJson(ctx)))
             put("screen_rules", parseJsonSafe(getEffectiveScreenRulesJson(ctx)))
+            put("app_requests", runCatching { JSONArray(AppRequestStore.getRequestsJsonString(ctx)) }.getOrElse { JSONArray() })
             put("recent_events", readFileTail(File(ctx.filesDir, "events.log"), 80))
             put("recent_logcat", readOwnLogcat(100))
         }

@@ -71,6 +71,8 @@ class CommandReceiver : BroadcastReceiver() {
             "com.jo.selfcontrol.ultimate.SET_WHITELIST_DELAY" -> handleSetWhitelistDelay(context, intent)
             "com.jo.selfcontrol.ultimate.ENFORCE_WHITELIST" -> handleEnforceWhitelist(context)
             "com.jo.selfcontrol.ultimate.REQUEST_WHITELIST_APP" -> handleRequestWhitelistApp(context, intent)
+            "com.jo.selfcontrol.ultimate.LIST_APP_REQUESTS" -> handleListAppRequests(context)
+            "com.jo.selfcontrol.ultimate.CLEAR_APP_REQUESTS" -> handleClearAppRequests(context)
             "com.jo.selfcontrol.ultimate.CANCEL_WHITELIST_APP" -> handleCancelWhitelistApp(context, intent)
             "com.jo.selfcontrol.ultimate.CANCEL_DISABLE_WHITELIST" -> handleCancelDisableWhitelist(context)
             "com.jo.selfcontrol.ultimate.REMOVE_WHITELIST_APP" -> handleRemoveWhitelistApp(context, intent)
@@ -291,6 +293,16 @@ class CommandReceiver : BroadcastReceiver() {
     private fun handleRequestWhitelistApp(context: Context, intent: Intent) {
         val pkg = intent.getStringExtra("pkg")
         Log.e("SelfControl.Cmd", "🛡️ REQUEST_WHITELIST_APP REJECTED ($pkg): Whitelist additions require a signed GitHub Release on Custos Ultimus (GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES).")
+    }
+
+    private fun handleListAppRequests(context: Context) {
+        val txt = AppRequestStore.getRequestsText(context)
+        Log.w("SelfControl.Requests", "\n$txt")
+    }
+
+    private fun handleClearAppRequests(context: Context) {
+        val cleared = AppRequestStore.clearRequests(context)
+        Log.w("SelfControl.Requests", "=== CLEAR_APP_REQUESTS: cleared $cleared pending wishlist request(s) ===")
     }
 
     private fun handleCancelWhitelistApp(context: Context, intent: Intent) {

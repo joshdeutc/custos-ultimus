@@ -68,6 +68,7 @@ class MainActivity : Activity() {
     private var lastRenderedAllowed = emptySet<String>()
     private var lastRenderedEnabled: Boolean? = null
     private var lastRenderedPending = emptyList<WhitelistManager.PendingRequest>()
+    private var lastRenderedWishlist = emptyList<AppRequestStore.AppRequest>()
     private var lastRenderedDelayHours = -1
     private var lastRenderedUseGlobal = false
     private var lastRenderedPendingDelayAt = 0L
@@ -314,22 +315,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         requestWhitelistAppButton = android.widget.Button(this@MainActivity).apply {
-            text = "🔒 Ajout d'app via GitHub Release"
-            setTextColor(Color.parseColor("#E0E6ED"))
-            background = roundedBackground(Color.parseColor("#263238"))
-            setOnClickListener {
-                val d = AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog)
-                    .setTitle("Whitelist 100 % fermée")
-                    .setMessage(
-                        "Sur Custos Ultimus (Modèle A), aucune nouvelle application ne peut être autorisée depuis l'appareil ni via ADB (zéro délai).\n\n" +
-                        "Toute application installée hors Whitelist est bloquée et masquée indéfiniment.\n\n" +
-                        "Pour autoriser une nouvelle application, ajoutez son package dans GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES et publiez une nouvelle release GitHub signée."
-                    )
-                    .setPositiveButton("Compris", null)
-                    .create()
-                styleDialogForDarkTheme(d)
-                d.show()
-            }
+            text = "📝 Demander une app"
+            setTextColor(Color.WHITE)
+            background = roundedBackground(Color.parseColor("#B91C1C"))
+            setOnClickListener { showRequestWhitelistAppDialog() }
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         installHeader.addView(requestWhitelistAppButton)
@@ -1859,6 +1848,7 @@ class MainActivity : Activity() {
 
     private fun refreshInstallBlocksUI(force: Boolean = false) {
         val state = WhitelistManager.loadState(this)
+        val wishlistRequests = AppRequestStore.loadRequests(this)
         val allowedCount = state.allowedPackages.size
         val pendingCount = state.pendingRequests.size
         val now = System.currentTimeMillis()
@@ -1866,17 +1856,18 @@ class MainActivity : Activity() {
 
         if (!state.enabled) {
             installBlocklistCircle.setSummaryText("Désactivée · Accès libre")
-        } else if (isPendingDisable) {
-            val remainSec = ((state.pendingDisableExecuteAt - now) / 1000).toInt().coerceAtLeast(0)
-            installBlocklistCircle.setSummaryText("Désactivation dans ${formatTime(remainSec)}")
-        } else if (pendingCount > 0) {
-            installBlocklistCircle.setSummaryText("$allowedCount autorisées · $pendingCount en attente")
+        } else if (wishlistRequests.isNotEmpty()) {
+            installBlocklistCircle.setSummaryText("$allowedCount apps · ${wishlistRequests.size} demande${if (wishlistRequests.size > 1) "s" else ""}")
         } else {
             installBlocklistCircle.setSummaryText("$allowedCount apps autorisées")
         }
 
         if (::requestWhitelistAppButton.isInitialized) {
-            requestWhitelistAppButton.text = "🔒 Ajout d'app via GitHub Release"
+            requestWhitelistAppButton.text = if (wishlistRequests.isNotEmpty()) {
+                "📝 Demander une app (${wishlistRequests.size})"
+            } else {
+                "📝 Demander une app"
+            }
         }
 
         // Performance critical: do NOT build 400+ UI views if user is not looking inside this circle
@@ -1897,6 +1888,7 @@ class MainActivity : Activity() {
         val stateChanged = state.enabled != lastRenderedEnabled ||
             displayAllowed != lastRenderedAllowed ||
             state.pendingRequests != lastRenderedPending ||
+            wishlistRequests != lastRenderedWishlist ||
             state.quarantineDelayHours != lastRenderedDelayHours ||
             state.useGlobalDelay != lastRenderedUseGlobal ||
             state.pendingDelayExecuteAt != lastRenderedPendingDelayAt ||
@@ -1909,6 +1901,7 @@ class MainActivity : Activity() {
         lastRenderedEnabled = state.enabled
         lastRenderedAllowed = displayAllowed
         lastRenderedPending = state.pendingRequests
+        lastRenderedWishlist = wishlistRequests
         lastRenderedDelayHours = state.quarantineDelayHours
         lastRenderedUseGlobal = state.useGlobalDelay
         lastRenderedPendingDelayAt = state.pendingDelayExecuteAt
@@ -2003,6 +1996,117 @@ class MainActivity : Activity() {
         installBlocksContainer.addView(toggleCard)
 
         // Modèle A : aucun délai de quarantaine (carte supprimée — ajout d'app via GitHub Release uniquement)
+
+        // 0b. Liste de souhaits (Demandes d'ajout enregistrées en fichier texte)
+        if (wishlistRequests.isNotEmpty()) {
+            val reqCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = roundedBackground(Color.parseColor("#1E2430"))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+
+                addView(TextView(this@MainActivity).apply {
+                    text = "📝 Demandes en attente (${wishlistRequests.size})"
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor("#FCA5A5"))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Ces demandes sont enregistrées en fichier texte (aucun déblocage automatique). Partage-les à ton frère pour la prochaine version GitHub."
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#CBD5E1"))
+                    setPadding(0, dp(2), 0, dp(8))
+                })
+
+                val actionRow = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+
+                    addView(Button(this@MainActivity).apply {
+                        text = "📤 Partager"
+                        textSize = 11.5f
+                        setTextColor(Color.WHITE)
+                        background = roundedBackground(Color.parseColor("#B91C1C"))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+                        setOnClickListener { shareWishlistRequestsText() }
+                    })
+                    addView(Button(this@MainActivity).apply {
+                        text = "📋 Copier"
+                        textSize = 11.5f
+                        setTextColor(Color.WHITE)
+                        background = roundedBackground(Color.parseColor("#334155"))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) }
+                        setOnClickListener { copyWishlistRequestsText() }
+                    })
+                    addView(Button(this@MainActivity).apply {
+                        text = "👁️ .txt"
+                        textSize = 11.5f
+                        setTextColor(Color.WHITE)
+                        background = roundedBackground(Color.parseColor("#334155"))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f)
+                        setOnClickListener { showWishlistRequestsPreviewDialog() }
+                    })
+                }
+                addView(actionRow)
+
+                val fmt = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE)
+                for (req in wishlistRequests) {
+                    val itemRow = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(10), dp(6), dp(8), dp(6))
+                        background = roundedBackground(Color.WHITE)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(4) }
+
+                        val infoCol = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                            addView(TextView(this@MainActivity).apply {
+                                text = req.appLabel
+                                textSize = 13.5f
+                                typeface = Typeface.DEFAULT_BOLD
+                                setTextColor(Color.BLACK)
+                            })
+                            val pkgText = req.packageName ?: "Nom saisi manuellement"
+                            val dateStr = fmt.format(java.util.Date(req.requestedAtMs))
+                            val sub = buildString {
+                                append("$pkgText · $dateStr")
+                                if (req.note.isNotBlank()) append("\nNote : ${req.note}")
+                            }
+                            addView(TextView(this@MainActivity).apply {
+                                text = sub
+                                textSize = 11f
+                                setTextColor(Color.parseColor("#546E7A"))
+                            })
+                        }
+                        addView(infoCol)
+
+                        addView(Button(this@MainActivity).apply {
+                            text = "✕"
+                            textSize = 12f
+                            setTextColor(Color.WHITE)
+                            background = roundedBackground(Color.parseColor("#C62828"))
+                            layoutParams = LinearLayout.LayoutParams(dp(38), dp(34)).apply { marginStart = dp(6) }
+                            setOnClickListener {
+                                AppRequestStore.removeRequest(this@MainActivity, req.key)
+                                refreshInstallBlocksUI(force = true)
+                            }
+                        })
+                    }
+                    addView(itemRow)
+                }
+            }
+            installBlocksContainer.addView(reqCard)
+        }
 
         // 1. Quarantaine (Demandes en attente)
         if (state.pendingRequests.isNotEmpty()) {
@@ -2139,15 +2243,6 @@ class MainActivity : Activity() {
     }
 
     private fun showRequestWhitelistAppDialog() {
-        if (BuildConfig.WHITELIST_ADB_ONLY) {
-            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
-                .setTitle("Ajout restreint")
-                .setMessage("Sur cette version, l'ajout d'applications autorisées est administré exclusivement via ADB.\n\nDemandez à l'administrateur d'autoriser l'application depuis son ordinateur.")
-                .setPositiveButton("Compris", null)
-                .show()
-            return
-        }
-
         val state = WhitelistManager.loadState(this)
         val hiddenPackages = WhitelistManager.loadHiddenState(this)
         val pm = packageManager
@@ -2172,12 +2267,12 @@ class MainActivity : Activity() {
         val items = mutableListOf<String>()
         val packageMap = mutableListOf<String>()
 
-        items.add("✏️ Saisir un nom de package...")
+        items.add("✏️ Saisir le nom ou package d'une app...")
         packageMap.add("")
 
         for (app in candidates) {
             val label = getAppName(app.packageName)
-            val prefix = if (app.packageName in hiddenPackages) "⚡ Récemment installée / Bloquée : " else ""
+            val prefix = if (app.packageName in hiddenPackages) "🔒 Bloquée : " else ""
             items.add("$prefix$label (${app.packageName})")
             packageMap.add(app.packageName)
         }
@@ -2199,23 +2294,39 @@ class MainActivity : Activity() {
     }
 
     private fun showCustomPackageInputDialog() {
-        val input = EditText(this).apply {
-            hint = "com.exemple.application"
+        val appInput = EditText(this).apply {
+            hint = "Nom de l'app ou package (ex: Brawl Stars)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#888888"))
+        }
+        val noteInput = EditText(this).apply {
+            hint = "Pourquoi ? (optionnel, ex: pour jouer le weekend)"
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#888888"))
         }
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(16), dp(24), dp(8))
-            addView(input)
+            addView(appInput)
+            addView(noteInput.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            })
         }
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
-            .setTitle("Nom exact du package")
+            .setTitle("Demander une application")
+            .setMessage("Écris le nom de l'application souhaitée (ou son package si tu le connais).")
             .setView(wrap)
-            .setPositiveButton("Suivant") { _, _ ->
-                val pkg = input.text.toString().trim()
-                if (pkg.isNotEmpty()) {
-                    confirmRequestAddition(pkg, getAppName(pkg))
+            .setPositiveButton("Enregistrer") { _, _ ->
+                val raw = appInput.text.toString().trim()
+                if (raw.isNotEmpty()) {
+                    val pkg = if (AppRequestStore.isLikelyPackageName(raw)) raw else null
+                    val label = if (pkg != null) getAppName(pkg) else raw
+                    AppRequestStore.addOrUpdateRequest(this, pkg, label, noteInput.text.toString())
+                    Toast.makeText(this, "Demande enregistrée pour \"$label\"", Toast.LENGTH_SHORT).show()
+                    refreshInstallBlocksUI(force = true)
                 }
             }
             .setNegativeButton("Annuler", null)
@@ -2225,17 +2336,75 @@ class MainActivity : Activity() {
     }
 
     private fun confirmRequestAddition(pkg: String, label: String) {
+        val cleanPkg = pkg.trim().takeIf { AppRequestStore.isLikelyPackageName(it) }
+        val noteInput = EditText(this).apply {
+            hint = "Motif / commentaire (optionnel)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#888888"))
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+            addView(TextView(this@MainActivity).apply {
+                text = "L'application \"$label\" (${cleanPkg ?: pkg}) restera bloquée sur l'appareil.\n\n" +
+                    "Cette demande sera ajoutée au fichier texte de demandes pour la prochaine release GitHub."
+                setTextColor(Color.parseColor("#CBD5E1"))
+                textSize = 13f
+                setPadding(0, 0, 0, dp(10))
+            })
+            addView(noteInput)
+        }
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
-            .setTitle("Application bloquée (Modèle A)")
-            .setMessage(
-                "L'application \"$label\" ($pkg) est bloquée et masquée par la Whitelist permanente de Custos Ultimus.\n\n" +
-                "Aucune nouvelle application ne peut être autorisée depuis l'appareil ou via ADB.\n\n" +
-                "Pour l'autoriser, ajoutez \"$pkg\" dans GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES (ConfigManager.kt) et publiez une nouvelle release GitHub signée."
-            )
-            .setPositiveButton("Compris", null)
+            .setTitle("Demander l'ajout de $label ?")
+            .setView(wrap)
+            .setPositiveButton("📝 Enregistrer la demande") { _, _ ->
+                AppRequestStore.addOrUpdateRequest(this, cleanPkg, label, noteInput.text.toString())
+                Toast.makeText(this, "Demande ajoutée au fichier texte !", Toast.LENGTH_SHORT).show()
+                refreshInstallBlocksUI(force = true)
+            }
+            .setNegativeButton("Annuler", null)
             .create()
         styleDialogForDarkTheme(dialog)
         dialog.show()
+    }
+
+    private fun copyWishlistRequestsText() {
+        val txt = AppRequestStore.getRequestsText(this)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Demandes Custos Ultimus", txt))
+        Toast.makeText(this, "Demandes copiées dans le presse-papiers !", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareWishlistRequestsText() {
+        val txt = AppRequestStore.getRequestsText(this)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Custos Ultimus - Demandes d'applications")
+            putExtra(Intent.EXTRA_TEXT, txt)
+        }
+        startActivity(Intent.createChooser(intent, "Envoyer la liste des demandes (.txt)"))
+    }
+
+    private fun showWishlistRequestsPreviewDialog() {
+        val txt = AppRequestStore.getRequestsText(this)
+        val tv = TextView(this).apply {
+            text = txt
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val scroll = ScrollView(this).apply { addView(tv) }
+        val d = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog)
+            .setTitle("CustosUltimus_Demandes_Apps.txt")
+            .setView(scroll)
+            .setPositiveButton("📤 Partager") { _, _ -> shareWishlistRequestsText() }
+            .setNeutralButton("📋 Copier") { _, _ -> copyWishlistRequestsText() }
+            .setNegativeButton("Fermer", null)
+            .create()
+        styleDialogForDarkTheme(d)
+        d.show()
     }
 
     private fun showChangeWhitelistDelayDialog() {
