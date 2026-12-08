@@ -146,7 +146,13 @@ class ConfigManager {
         const val GITHUB_RELEASE_CANCEL_NUCLEAR: Boolean = false
         const val GITHUB_RELEASE_OVERRIDE_WHITELIST_DELAY_HOURS: Int = -1
         const val GITHUB_RELEASE_RESET_DELAY_RULES: Boolean = false
-        val GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES: Set<String> = emptySet()
+        val GITHUB_RELEASE_ALLOWED_WHITELIST_PACKAGES: Set<String> = setOf(
+            "com.whatsapp",
+            "com.openai.chatgpt",
+            "fr.vinted",
+            "com.instagram.android",
+            "com.quanxinairjordanclassic.app" // LoveGoBuy
+        )
         val GITHUB_RELEASE_REVOKED_LIMIT_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_CURFEW_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_SCREEN_RULES: Set<String> = emptySet()
