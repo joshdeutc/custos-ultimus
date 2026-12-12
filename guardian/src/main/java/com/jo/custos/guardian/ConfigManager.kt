@@ -151,7 +151,8 @@ class ConfigManager {
             "com.openai.chatgpt",
             "fr.vinted",
             "com.instagram.android",
-            "com.quanxinairjordanclassic.app" // LoveGoBuy
+            "com.quanxinairjordanclassic.app", // LoveGoBuy
+            "com.jo.linktrash" // Link Trash
         )
         val GITHUB_RELEASE_REVOKED_LIMIT_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_CURFEW_PACKAGES: Set<String> = emptySet()
