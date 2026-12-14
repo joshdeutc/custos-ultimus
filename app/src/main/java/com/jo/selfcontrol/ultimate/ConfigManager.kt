@@ -152,7 +152,8 @@ class ConfigManager {
             "fr.vinted",
             "com.instagram.android",
             "com.quanxinairjordanclassic.app", // LoveGoBuy
-            "com.jo.linktrash" // Link Trash
+            "com.jo.linktrash", // Link Trash
+            "deezer.android.app" // Deezer
         )
         val GITHUB_RELEASE_REVOKED_LIMIT_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_CURFEW_PACKAGES: Set<String> = emptySet()
