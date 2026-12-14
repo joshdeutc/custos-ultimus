@@ -414,7 +414,12 @@ class GuardianWatcherService : AccessibilityService() {
                 }
             }
 
-            // 3. Partial Screen Rules (Reels, WhatsApp Status, Shorts, etc.)
+            // 3. Targeted router/box admin filter (blocks ISP box pages without breaking public Wi-Fi captive portals)
+            if (RouterAdminGuard.checkAndBlock(this, pkg, event.eventType)) {
+                return
+            }
+
+            // 4. Partial Screen Rules (Reels, WhatsApp Status, Shorts, etc.)
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
                 event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
             ) {

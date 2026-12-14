@@ -128,6 +128,10 @@ class AppWatcherService : AccessibilityService() {
                     ) {
                         currentForegroundApp = packageName
                     }
+                    RouterAdminGuard.checkAndBlock(this, packageName, event.eventType)
+                }
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                    RouterAdminGuard.checkAndBlock(this, packageName, event.eventType)
                 }
                 AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
                     if (packageName in SelfControlNotificationListener.mutedPackages &&
