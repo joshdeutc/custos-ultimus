@@ -1322,7 +1322,7 @@ class MainActivity : Activity() {
 
         val pendingNewRules = mutableListOf<Pair<ConfigManager.PeriodBlockRule, DelayManager.PendingConfigUpdate>>()
         for (update in pendingUpdates) {
-            if (update.targetType == "CURFEW" && !update.isDelete && update.payloadJson.isNotEmpty()) {
+            if (update.targetType == "CURFEW" && !update.isDelete && update.payloadJson.isNotEmpty() && update.targetKey !in activeSigs) {
                 val rule = runCatching { ConfigManager.parsePeriodBlockRule(JSONObject(update.payloadJson)) }.getOrNull()
                 if (rule != null && rule.scheduleSignature() !in activeSigs && pendingNewRules.none { it.first.scheduleSignature() == rule.scheduleSignature() }) {
                     pendingNewRules.add(rule to update)
@@ -1444,9 +1444,6 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 setOnClickListener {
                     DelayManager.cancelConfigUpdate(this@MainActivity, update.id)
-                    if (GuardianClient.isAvailable) {
-                        GuardianClient.cancelPendingConfigChange()
-                    }
                     Toast.makeText(this@MainActivity, "Ajout de couvre-feu annulé.", Toast.LENGTH_SHORT).show()
                     refreshPeriodBlocksUI()
                     refreshDashboard()
@@ -1614,9 +1611,6 @@ class MainActivity : Activity() {
                         }
                         setOnClickListener {
                             DelayManager.cancelConfigUpdate(this@MainActivity, pendingCurfewUpdate.id)
-                            if (GuardianClient.isAvailable) {
-                                GuardianClient.cancelPendingConfigChange()
-                            }
                             Toast.makeText(this@MainActivity, "Suppression annulée.", Toast.LENGTH_SHORT).show()
                             refreshPeriodBlocksUI()
                             refreshDashboard()
@@ -1632,11 +1626,53 @@ class MainActivity : Activity() {
                             marginStart = dp(4)
                         }
                         setOnClickListener {
-                            val cur = loadEditableConfig()
-                            val newList = cur.periodBlocks.toMutableList().also {
-                                if (index in it.indices) it.removeAt(index)
+                            if (BuildConfig.PERMANENT_CURFEW) {
+                                Toast.makeText(this@MainActivity, "Suppression de couvre-feu restreinte sur cette version.", Toast.LENGTH_SHORT).show()
+                                return@setOnClickListener
                             }
-                            saveConfigWithDelay(ConfigManager.Config(cur.limits, newList, cur.installBlocks))
+                            val cur = ConfigManager.loadConfig(this@MainActivity)
+                            val targetSig = rule.scheduleSignature()
+                            val newList = cur.periodBlocks.filterIndexed { i, r ->
+                                !(i == index && r.scheduleSignature() == targetSig)
+                            }.let { filtered ->
+                                if (filtered.size == cur.periodBlocks.size) {
+                                    cur.periodBlocks.filter { it.scheduleSignature() != targetSig }
+                                } else filtered
+                            }
+                            val globalDelay = DelayManager.getCurrentEffectiveDelaySeconds(this@MainActivity)
+                            val requirement = ConfigManager.requiredDefer(
+                                ConfigManager.Config(emptyList(), cur.periodBlocks, emptyList()),
+                                ConfigManager.Config(emptyList(), newList, emptyList()),
+                                globalDelay
+                            )
+                            val unlockApplies = !requirement.fromExplicitTimer && DelayManager.isSettingsUnlocked(this@MainActivity)
+                            val mustDefer = requirement.mustDefer && !unlockApplies
+                            val appsSummary = rule.packages.take(2).joinToString(", ") { getAppName(it) }
+
+                            if (!mustDefer) {
+                                ConfigManager.saveConfig(this@MainActivity, cur.copy(periodBlocks = newList))
+                                DelayManager.cancelCurfewUpdate(this@MainActivity, targetSig)
+                                refreshPeriodBlocksUI()
+                                refreshDashboard()
+                                refreshDelayUI()
+                                Toast.makeText(this@MainActivity, "Curfew deleted.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                DelayManager.requestCurfewDelete(
+                                    this@MainActivity,
+                                    targetSig,
+                                    "Suppr. couvre-feu ($appsSummary)",
+                                    overrideDelaySeconds = requirement.seconds
+                                )
+                                refreshPeriodBlocksUI()
+                                refreshDashboard()
+                                refreshDelayUI()
+                                val scope = if (requirement.fromExplicitTimer) "rule timer" else "global delay"
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Deletion queued for ${formatLongDuration(requirement.seconds)} ($scope — ${requirement.reason}).",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     })
                 }
@@ -1820,7 +1856,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "Modification de couvre-feu restreinte sur cette version.", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val cur = loadEditableConfig()
+                val cur = ConfigManager.loadConfig(this)
                 val newRule = ConfigManager.PeriodBlockRule(
                     packages = packages,
                     blockedStartMinutes = startMin,
@@ -1829,12 +1865,56 @@ class MainActivity : Activity() {
                     muteNotifications = true,
                     protectionDelaySec = protectionDelaySec
                 )
-                val newList = if (editIndex in cur.periodBlocks.indices) {
-                    cur.periodBlocks.toMutableList().also { it[editIndex] = newRule }
+                if (editIndex in cur.periodBlocks.indices) {
+                    val oldRule = cur.periodBlocks[editIndex]
+                    val newList = cur.periodBlocks.toMutableList().also { it[editIndex] = newRule }
+                    val globalDelay = DelayManager.getCurrentEffectiveDelaySeconds(this)
+                    val requirement = ConfigManager.requiredDefer(
+                        ConfigManager.Config(emptyList(), cur.periodBlocks, emptyList()),
+                        ConfigManager.Config(emptyList(), newList, emptyList()),
+                        globalDelay
+                    )
+                    val unlockApplies = !requirement.fromExplicitTimer && DelayManager.isSettingsUnlocked(this)
+                    val mustDefer = requirement.mustDefer && !unlockApplies
+                    if (!mustDefer) {
+                        ConfigManager.saveConfig(this, cur.copy(periodBlocks = newList))
+                        DelayManager.cancelCurfewUpdate(this, oldRule.scheduleSignature())
+                        refreshPeriodBlocksUI()
+                        refreshDashboard()
+                        refreshDelayUI()
+                        Toast.makeText(this, "Curfew updated.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val appsSummary = newRule.packages.take(2).joinToString(", ") { getAppName(it) }
+                        val desc = if (oldRule.protectionDelaySec != newRule.protectionDelaySec) {
+                            val target = newRule.protectionDelaySec?.let { DelayManager.formatDuration(it.toLong()) } ?: "Global"
+                            "Délai protection: Couvre-feu (→ $target)"
+                        } else {
+                            "Modifier couvre-feu ($appsSummary)"
+                        }
+                        DelayManager.requestCurfewUpdate(
+                            this,
+                            oldRule.scheduleSignature(),
+                            newRule,
+                            desc,
+                            overrideDelaySeconds = requirement.seconds
+                        )
+                        refreshPeriodBlocksUI()
+                        refreshDashboard()
+                        refreshDelayUI()
+                        val scope = if (requirement.fromExplicitTimer) "rule timer" else "global delay"
+                        Toast.makeText(
+                            this,
+                            "Change queued for ${formatLongDuration(requirement.seconds)} ($scope — ${requirement.reason}).",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 } else {
-                    cur.periodBlocks + newRule
+                    ConfigManager.saveConfig(this, cur.copy(periodBlocks = cur.periodBlocks + newRule))
+                    refreshPeriodBlocksUI()
+                    refreshDashboard()
+                    refreshDelayUI()
+                    Toast.makeText(this, "Curfew added.", Toast.LENGTH_SHORT).show()
                 }
-                saveConfigWithDelay(ConfigManager.Config(cur.limits, newList, cur.installBlocks))
             }
             .setNegativeButton("Cancel", null)
             .create()
@@ -2585,9 +2665,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadEditableConfig(): ConfigManager.Config {
-        val pendingJson = DelayManager.getLatestPendingConfigJson(this)
-        val pendingConfig = if (pendingJson != null) ConfigManager.fromJsonString(pendingJson) else null
-        return pendingConfig ?: ConfigManager.loadConfig(this)
+        return DelayManager.getEffectiveEditableConfig(this)
     }
 
     private fun describeConfigChange(old: ConfigManager.Config, newConfig: ConfigManager.Config): String {

@@ -350,8 +350,18 @@ class ConfigManager {
         }
 
         fun fromJsonString(jsonString: String): Config? {
+            if (jsonString.isBlank()) return null
             return try {
-                parseConfig(JSONObject(jsonString))
+                val json = JSONObject(jsonString)
+                if (json.length() > 0 &&
+                    !json.has("limits") &&
+                    !json.has("period_blocks") &&
+                    !json.has("install_blocks")
+                ) {
+                    Log.e(TAG, "❌ Rejected non-Config JSON payload in fromJsonString")
+                    return null
+                }
+                parseConfig(json)
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Error parsing config string: ${e.message}")
                 null

@@ -655,12 +655,17 @@ object DelayManager {
     }
 
     fun cancelAppLimitUpdate(context: Context, pkg: String) {
-        if (GuardianClient.isAvailable) {
-            GuardianClient.cancelPendingConfigChange()
-        }
         val state = loadState(context)
         val filtered = state.requestedConfigUpdates.filterNot {
             it.targetType == "APP_LIMIT" && it.targetKey == pkg
+        }
+        saveState(context, state.copy(requestedConfigUpdates = filtered))
+    }
+
+    fun cancelCurfewUpdate(context: Context, sig: String) {
+        val state = loadState(context)
+        val filtered = state.requestedConfigUpdates.filterNot {
+            it.targetType == "CURFEW" && it.targetKey == sig
         }
         saveState(context, state.copy(requestedConfigUpdates = filtered))
     }
@@ -840,7 +845,62 @@ object DelayManager {
     }
 
     fun getLatestPendingConfigJson(context: Context): String? {
-        return loadState(context).requestedConfigUpdates.maxByOrNull { it.executeAt }?.newLimitsJson
+        val now = System.currentTimeMillis()
+        return loadState(context).requestedConfigUpdates
+            .filter { it.targetType == "FULL_CONFIG" && it.newLimitsJson.isNotBlank() && it.executeAt > now }
+            .maxByOrNull { it.executeAt }
+            ?.newLimitsJson
+    }
+
+    fun getEffectiveEditableConfig(context: Context): ConfigManager.Config {
+        val now = System.currentTimeMillis()
+        var activeConfig = ConfigManager.loadConfig(context)
+        val pending = loadState(context).requestedConfigUpdates
+            .filter { it.executeAt > now }
+            .sortedBy { it.executeAt }
+
+        for (update in pending) {
+            activeConfig = when (update.targetType) {
+                "APP_LIMIT" -> {
+                    val pkg = update.targetKey
+                    if (update.isDelete) {
+                        activeConfig.copy(limits = activeConfig.limits.filter { it.packageName != pkg })
+                    } else {
+                        val newLimit = runCatching { ConfigManager.parseAppLimit(JSONObject(update.payloadJson)) }.getOrNull()
+                        if (newLimit != null) {
+                            activeConfig.copy(limits = activeConfig.limits.filter { it.packageName != pkg } + newLimit)
+                        } else activeConfig
+                    }
+                }
+                "CURFEW" -> {
+                    val sig = update.targetKey
+                    if (update.isDelete) {
+                        activeConfig.copy(periodBlocks = activeConfig.periodBlocks.filter { it.scheduleSignature() != sig })
+                    } else {
+                        val newRule = runCatching { ConfigManager.parsePeriodBlockRule(JSONObject(update.payloadJson)) }.getOrNull()
+                        if (newRule != null) {
+                            activeConfig.copy(periodBlocks = activeConfig.periodBlocks.filter { it.scheduleSignature() != sig } + newRule)
+                        } else activeConfig
+                    }
+                }
+                "INSTALL_BLOCK" -> {
+                    val name = update.targetKey
+                    if (update.isDelete) {
+                        activeConfig.copy(installBlocks = activeConfig.installBlocks.filter { it.name != name })
+                    } else {
+                        val newGroup = runCatching { ConfigManager.parseInstallBlockGroup(JSONObject(update.payloadJson)) }.getOrNull()
+                        if (newGroup != null) {
+                            activeConfig.copy(installBlocks = activeConfig.installBlocks.filter { it.name != name } + newGroup)
+                        } else activeConfig
+                    }
+                }
+                "FULL_CONFIG" -> {
+                    ConfigManager.fromJsonString(update.newLimitsJson) ?: activeConfig
+                }
+                else -> activeConfig
+            }
+        }
+        return activeConfig
     }
 
     // Called periodically by LimitService to check pending configs

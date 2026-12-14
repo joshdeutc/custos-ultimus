@@ -886,7 +886,11 @@ object DelayManager {
     }
 
     fun getLatestPendingConfigJson(context: Context): String? {
-        return loadState(context).requestedConfigUpdates.maxByOrNull { it.executeAt }?.newLimitsJson
+        val now = System.currentTimeMillis()
+        return loadState(context).requestedConfigUpdates
+            .filter { it.targetType == "FULL_CONFIG" && it.newLimitsJson.isNotBlank() && it.executeAt > now }
+            .maxByOrNull { it.executeAt }
+            ?.newLimitsJson
     }
 
     // Called periodically by LimitService to check pending configs
