@@ -502,7 +502,7 @@ class CommandReceiver : BroadcastReceiver() {
             Log.e("SelfControl.Cmd", "🛡️ SET_PRIVATE_DNS REJECTED: Private DNS is immutable on 'me' flavor.")
             return
         }
-        val host = intent.getStringExtra("host") ?: DeviceOwnerHelper.DEFAULT_PRIVATE_DNS
+        val host = intent.getStringExtra("host")?.takeIf { it.isNotBlank() }
         val pendingResult = goAsync()
         Thread {
             try {

@@ -21,7 +21,8 @@ object GuardianEngine {
     private const val TAG = "Custos.Guardian.Engine"
     private const val STATE_FILE = "guardian_state.json"
     private const val DEFAULT_DELAY_HOURS = 0
-    const val DEFAULT_PRIVATE_DNS = "b91912.dns.nextdns.io"
+    private const val LEGACY_FORCED_PRIVATE_DNS = "b91912.dns.nextdns.io"
+    val DEFAULT_PRIVATE_DNS: String? = null
     const val ACTION_CHECK_EXPIRATION = "com.jo.custos.guardian.ACTION_CHECK_EXPIRATION"
     const val ACTION_HEARTBEAT = "com.jo.custos.guardian.ACTION_GUARDIAN_HEARTBEAT"
     private const val HEARTBEAT_INTERVAL_MS = 60_000L
@@ -360,9 +361,16 @@ object GuardianEngine {
             }
 
             delayHours = delayHours.coerceIn(0, 168)
-            val dnsHost = if (json.has("private_dns_host")) {
-                if (json.isNull("private_dns_host")) null else json.getString("private_dns_host")
-            } else DEFAULT_PRIVATE_DNS
+            val rawDnsHost = if (json.has("private_dns_host")) {
+                if (json.isNull("private_dns_host")) null else json.getString("private_dns_host")?.trim()?.takeIf { it.isNotEmpty() }
+            } else null
+            val migratedDns = !json.optBoolean("private_dns_migrated_opportunistic", false) && rawDnsHost == LEGACY_FORCED_PRIVATE_DNS
+            val dnsHost = if (migratedDns) {
+                Log.i(TAG, "Migrating legacy forced Private DNS ($rawDnsHost) to opportunistic mode")
+                null
+            } else {
+                rawDnsHost
+            }
 
             val state = GuardianState(
                 enabled = finalEnabled,
@@ -375,7 +383,8 @@ object GuardianEngine {
                 privateDnsHost = dnsHost,
                 preApprovedUntil = emptyMap()
             )
-            if (nonGuards.isEmpty() ||
+            if (migratedDns ||
+                nonGuards.isEmpty() ||
                 finalEnabled != enabled ||
                 addedByRelease.isNotEmpty() ||
                 hadPendingData
@@ -397,6 +406,7 @@ object GuardianEngine {
                 put("quarantine_delay_hours", state.quarantineDelayHours)
                 put("allowed_packages", JSONArray(state.allowedPackages.toList()))
                 put("private_dns_host", state.privateDnsHost ?: JSONObject.NULL)
+                put("private_dns_migrated_opportunistic", true)
                 put("pending_requests", JSONArray().apply {
                     for (req in state.pendingRequests) {
                         put(JSONObject().apply {
@@ -953,10 +963,10 @@ object GuardianEngine {
         synchronized(lock) {
             val cleanHost = host?.trim()?.takeIf { it.isNotEmpty() }
             val state = getState(ctx)
-            if (!state.privateDnsHost.isNullOrBlank() && cleanHost != state.privateDnsHost) {
+            if (!cleanHost.isNullOrBlank() && !state.privateDnsHost.isNullOrBlank() && cleanHost != state.privateDnsHost) {
                 val isProtected = state.quarantineDelayHours > 0 || DelayManager.getCurrentEffectiveDelaySeconds(ctx) > 0
                 if (isProtected) {
-                    Log.w(TAG, "Constitutional Guard: Rejected modification/clearing of Private DNS (${state.privateDnsHost} -> $cleanHost) while protection delay is active")
+                    Log.w(TAG, "Constitutional Guard: Rejected modification of Private DNS (${state.privateDnsHost} -> $cleanHost) while protection delay is active")
                     return false
                 }
             }

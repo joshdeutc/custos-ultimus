@@ -404,7 +404,7 @@ object DeviceOwnerHelper {
         else -> "❌ Aucune protection système — A11Y uniquement"
     }
 
-    const val DEFAULT_PRIVATE_DNS = "b91912.dns.nextdns.io"
+    const val DEFAULT_PRIVATE_DNS = ""
     private const val PREFS_DO = "device_owner_prefs"
     private const val KEY_PRIVATE_DNS = "configured_private_dns_host"
 
@@ -413,7 +413,7 @@ object DeviceOwnerHelper {
             return GuardianClient.getPrivateDnsHost()
         }
         val prefs = ctx.getSharedPreferences(PREFS_DO, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_PRIVATE_DNS, DEFAULT_PRIVATE_DNS)
+        return prefs.getString(KEY_PRIVATE_DNS, null)?.takeIf { it.isNotBlank() }
     }
 
     fun setPrivateDns(ctx: Context, hostname: String?): Boolean {
