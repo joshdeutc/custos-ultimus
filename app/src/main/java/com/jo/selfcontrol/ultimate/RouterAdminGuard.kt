@@ -45,6 +45,7 @@ object RouterAdminGuard {
         "livebox.home",
         "gestionbbox.lan",
         "mabbox.bytel.fr",
+        "bbox - page de connexion",
         "box.sfr.fr",
         "monmodem",
         "routerlogin.net",
@@ -111,7 +112,9 @@ object RouterAdminGuard {
             id.contains("omnibox") ||
             id.contains("address") ||
             id.contains("location") ||
-            id.contains("search_box")
+            id.contains("search_box") ||
+            id.contains("title") ||
+            id.contains("toolbar")
     }
 
     private fun findRouterMatch(
