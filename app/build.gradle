@@ -27,8 +27,8 @@ android {
         applicationId "com.jo.custos.ultimus.app"
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName "1.11"
+        versionCode 10
+        versionName "1.13"
         // Privacy: the persistent on-device event log (records foreground-app history) is OFF by
         // default and only enabled for the `me` developer flavor below. Other flavors ship without
         // any foreground-activity logging.
