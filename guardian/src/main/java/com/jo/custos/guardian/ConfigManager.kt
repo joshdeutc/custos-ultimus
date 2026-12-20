@@ -157,7 +157,8 @@ class ConfigManager {
             "fr.iledefrance.labaz", // Labaz
             "com.boursorama.android.clients", // BoursoBank
             "io.yuka.android", // Yuka
-            "com.zhiliaoapp.musically" // TikTok
+            "com.zhiliaoapp.musically", // TikTok
+            "tv.arte.plus7" // ARTE
         )
         val GITHUB_RELEASE_REVOKED_LIMIT_PACKAGES: Set<String> = emptySet()
         val GITHUB_RELEASE_REVOKED_CURFEW_PACKAGES: Set<String> = emptySet()
