@@ -93,6 +93,7 @@ object WhitelistManager {
         "com.jo.fetlife",
         "com.jo.novethic",
         "com.jo.tapology",
+        "fr.monlycee.kiosk",
         "com.jo.notubeplayer",
         "com.jo.linktrash",
         "air.com.unit9.bkFrApp",
