@@ -211,8 +211,22 @@ class GuardianWatcherService : AccessibilityService() {
 
         fun forceHomeIfBlocked() {
             val inst = instance ?: return
+            val blocked = GuardianEngine.getBlockedApps()
+            val livePkg = inst.readLiveForegroundPackage()
+            if (!livePkg.isNullOrBlank() && livePkg != currentForegroundApp) {
+                if (!livePkg.startsWith("com.android.systemui") &&
+                    livePkg != inst.imePackage &&
+                    livePkg != "com.jo.custos.ultimus.guardian"
+                ) {
+                    currentForegroundApp = livePkg
+                    if (livePkg !in blocked) {
+                        inst.applySessionOverlay(null)
+                        return
+                    }
+                }
+            }
             val pkg = currentForegroundApp
-            if (pkg in GuardianEngine.getBlockedApps()) {
+            if (pkg in blocked && (livePkg == null || livePkg == pkg)) {
                 inst.goHome("Forced: $pkg blocked")
             }
         }
@@ -230,6 +244,36 @@ class GuardianWatcherService : AccessibilityService() {
     private var imePackage: String? = null
     private var overlayView: TextView? = null
     private val overlayHandler = Handler(Looper.getMainLooper())
+    @Volatile private var overlayGeneration = 0L
+
+    private fun readLiveForegroundPackage(): String? {
+        return try {
+            val root = rootInActiveWindow ?: return null
+            try {
+                root.packageName?.toString()?.takeIf { it.isNotBlank() }
+            } finally {
+                runCatching { root.recycle() }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun reconcileForegroundApp(nowMs: Long) {
+        val livePkg = readLiveForegroundPackage() ?: return
+        if (livePkg.startsWith("com.android.systemui") ||
+            livePkg == imePackage ||
+            livePkg == "com.jo.custos.ultimus.guardian"
+        ) {
+            return
+        }
+        if (livePkg != currentForegroundApp) {
+            Log.d(TAG, "Reconciled fg drift: $currentForegroundApp -> $livePkg")
+            currentForegroundApp = livePkg
+            FallbackUsageTracker.onForeground(applicationContext, livePkg, nowMs)
+            applySessionOverlay(null)
+        }
+    }
 
     private var screenRules: List<ScreenRuleManager.ScreenRule> = emptyList()
     private var screenRulesStamp = 0L
@@ -273,12 +317,19 @@ class GuardianWatcherService : AccessibilityService() {
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
             try {
+                val nowMs = System.currentTimeMillis()
                 val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-                if (pm?.isInteractive == false) {
-                    FallbackUsageTracker.onScreenOff(applicationContext, System.currentTimeMillis())
-                }
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+                val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
                 ensureGuardianServiceAlive()
-                GuardianEngine.evaluateLimits(applicationContext)
+                if (screenOffOrLocked) {
+                    FallbackUsageTracker.onScreenOff(applicationContext, nowMs)
+                    GuardianEngine.onScreenOffOrLocked(applicationContext, nowMs)
+                    applySessionOverlay(null)
+                } else {
+                    reconcileForegroundApp(nowMs)
+                    GuardianEngine.evaluateLimits(applicationContext)
+                }
                 DelayManager.applyPendingDelayIfReady(applicationContext)
                 DelayManager.applyPendingConfigsIfReady(applicationContext)
                 ScreenRuleManager.applyPendingRemovalsIfReady(applicationContext)
@@ -1039,7 +1090,9 @@ class GuardianWatcherService : AccessibilityService() {
     // ──────────────────────────────────────
 
     private fun applySessionOverlay(text: String?) {
+        val gen = ++overlayGeneration
         overlayHandler.post {
+            if (gen != overlayGeneration) return@post
             try {
                 if (text == null) {
                     removeOverlayView()

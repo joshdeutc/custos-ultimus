@@ -24,8 +24,8 @@ android {
         applicationId "com.jo.custos.ultimus.guardian"
         minSdk 26
         targetSdk 34
-        versionCode 9
-        versionName "1.16"
+        versionCode 10
+        versionName "1.17"
 
         buildConfigField "boolean", "PERMANENT_APP_LIMITS", "true"
         buildConfigField "boolean", "PERMANENT_CURFEW", "true"

@@ -1036,6 +1036,24 @@ object GuardianEngine {
 
     private var lastA11yHealMs = 0L
     private var lastEvalMs = 0L
+    private val sessionLeftAtMs = mutableMapOf<String, Long>()
+    private const val SESSION_LEAVE_GRACE_MS = 3_000L
+
+    /** Ends active sessions and hides the floating overlay when screen turns off or locks. */
+    fun onScreenOffOrLocked(ctx: Context, nowMs: Long) {
+        synchronized(lock) {
+            val activeSessions = SessionManager.activePackages(ctx)
+            if (activeSessions.isNotEmpty()) {
+                val limitsByPkg = ConfigManager.loadConfig(ctx).limits.associateBy { it.packageName }
+                for (pkg in activeSessions) {
+                    val sessionCfg = limitsByPkg[pkg]?.session ?: continue
+                    SessionManager.endSessionIfActive(ctx, pkg, sessionCfg, nowMs)
+                }
+            }
+            sessionLeftAtMs.clear()
+            GuardianWatcherService.updateSessionOverlay(null)
+        }
+    }
 
     // v1.21/v1.22/v1.24 Carapace Complète (fail-closed): timestamp at which Guardian's protection
     // (Accessibility or UsageStats) was first seen degraded (0 = healthy).
@@ -1283,13 +1301,40 @@ object GuardianEngine {
             val currentApp = GuardianWatcherService.currentForegroundApp
             val limitsByPkg = config.limits.associateBy { it.packageName }
 
-            // End active sessions ONLY when the user has returned to the launcher / home screen
-            if (currentApp.isNotBlank() && currentApp in launcherPackages(ctx)) {
-                val activeSessions = SessionManager.activePackages(ctx)
+            // End active sessions when:
+            // 1. User returns to Home/launcher, opens Custos UI/Guardian, or locks/turns off screen (immediate).
+            // 2. User switches directly to another app and stays away >= 3s (survives brief dialogs/share sheets).
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            val screenOffOrLocked = (pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)
+            val activeSessions = SessionManager.activePackages(ctx)
+            if (activeSessions.isEmpty()) {
+                sessionLeftAtMs.clear()
+            } else {
+                val atHomeOrSelf = currentApp.isNotBlank() && (
+                    currentApp in launcherPackages(ctx) ||
+                        currentApp == "com.jo.custos.ultimus.app" ||
+                        currentApp == ctx.packageName
+                    )
                 for (pkg in activeSessions) {
                     val sessionCfg = limitsByPkg[pkg]?.session ?: continue
-                    SessionManager.endSessionIfActive(ctx, pkg, sessionCfg, nowMs)
+                    if (screenOffOrLocked || atHomeOrSelf) {
+                        sessionLeftAtMs.remove(pkg)
+                        SessionManager.endSessionIfActive(ctx, pkg, sessionCfg, nowMs)
+                        continue
+                    }
+                    if (currentApp == pkg || currentApp.isBlank() || currentApp == "unknown") {
+                        sessionLeftAtMs.remove(pkg)
+                        continue
+                    }
+                    val leftAt = sessionLeftAtMs.getOrPut(pkg) { nowMs }
+                    if (nowMs - leftAt >= SESSION_LEAVE_GRACE_MS) {
+                        sessionLeftAtMs.remove(pkg)
+                        SessionManager.endSessionIfActive(ctx, pkg, sessionCfg, leftAt)
+                    }
                 }
+            }
+            if (screenOffOrLocked || (currentApp.isNotBlank() && currentApp in launcherPackages(ctx))) {
                 GuardianWatcherService.updateSessionOverlay(null)
             }
 
@@ -1419,10 +1464,15 @@ object GuardianEngine {
                 if (mute) {
                     BlockedNotificationManager.applyNotificationMute(ctx, pkg, true)
                 }
-                if (pkg == currentApp) {
-                    GuardianWatcherService.forceHomeIfBlocked()
-                }
                 Log.w(TAG, "Quota/Session/Curfew/Carapace -> Blocked & Suspended: $pkg")
+            }
+
+            // Re-enforce HOME kick every tick while the foreground app is blocked
+            // (not only on the first transition, in case a previous goHome hit cooldown
+            // or the user remained in the app after the timer expired).
+            if (currentApp.isNotBlank() && currentApp != "unknown" && currentApp in activeBlockedApps) {
+                GuardianWatcherService.updateSessionOverlay(null)
+                GuardianWatcherService.forceHomeIfBlocked()
             }
 
             // F8 (v1.23): Periodically re-verify OS suspension on already-blocked packages so any
